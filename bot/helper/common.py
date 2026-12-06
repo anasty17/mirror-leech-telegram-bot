@@ -24,11 +24,15 @@ from .. import (
     cpu_eater_lock,
     intervals,
     DOWNLOAD_DIR,
-    cores,
 )
 from ..core.config_manager import Config
 from ..core.telegram_manager import TgClient
-from .ext_utils.bot_utils import new_task, sync_to_async, get_size_bytes
+from .ext_utils.bot_utils import (
+    new_task,
+    sync_to_async,
+    get_size_bytes,
+    get_ffmpeg_cores,
+)
 from .ext_utils.bulk_links import extract_bulk_links
 from .mirror_leech_utils.gdrive_utils.list import GoogleDriveList
 from .mirror_leech_utils.rclone_utils.list import RcloneList
@@ -780,7 +784,7 @@ class TaskConfig:
                 cmd = [
                     "taskset",
                     "-c",
-                    f"{cores}",
+                    get_ffmpeg_cores(),
                     "ffmpeg",
                     "-hide_banner",
                     "-loglevel",

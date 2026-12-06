@@ -396,6 +396,7 @@ see [Using Service Accounts](https://github.com/anasty17/mirror-leech-telegram-b
 
 - `AS_DOCUMENT` (`Bool`): Default type of Telegram file upload. Default is `False` mean as media.
 
+- `FFMPEG_CORES` (`Int`): Number of CPU cores (taskset + `-threads`) used by ffmpeg. `0` means half of the available cores (default). Set it to your total core count to use all cores. Values above the total are capped.
 - `EQUAL_SPLITS` (`Bool`): Split files larger than **LEECH_SPLIT_SIZE** into equal parts size (Not working with zip cmd). Default is `False`.
 - `SPLIT_EXT_SUFFIX` (`Bool`): Split media files naming format as `filename.ext.001` instead of `filename.part001.ext`. Default is `False`.
 
@@ -1040,3 +1041,9 @@ ETH Address:
 ```
 
 -----
+
+## License
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).

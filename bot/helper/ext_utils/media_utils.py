@@ -12,8 +12,8 @@ from re import search as re_search, escape
 from time import time
 from aioshutil import rmtree
 
-from ... import LOGGER, DOWNLOAD_DIR, threads, cores
-from .bot_utils import cmd_exec, sync_to_async
+from ... import LOGGER, DOWNLOAD_DIR
+from .bot_utils import cmd_exec, sync_to_async, get_ffmpeg_cores, get_ffmpeg_threads
 from .files_utils import get_mime_type, is_archive, is_archive_split
 from .status_utils import time_to_seconds
 
@@ -132,7 +132,7 @@ async def take_ss(video_file, ss_nb) -> bool:
             cmd = [
                 "taskset",
                 "-c",
-                f"{cores}",
+                get_ffmpeg_cores(),
                 "ffmpeg",
                 "-hide_banner",
                 "-loglevel",
@@ -146,7 +146,7 @@ async def take_ss(video_file, ss_nb) -> bool:
                 "-frames:v",
                 "1",
                 "-threads",
-                f"{threads}",
+                str(get_ffmpeg_threads()),
                 output,
             ]
             cap_time += interval
@@ -178,7 +178,7 @@ async def get_audio_thumbnail(audio_file):
     cmd = [
         "taskset",
         "-c",
-        f"{cores}",
+        get_ffmpeg_cores(),
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
@@ -189,7 +189,7 @@ async def get_audio_thumbnail(audio_file):
         "-vcodec",
         "copy",
         "-threads",
-        f"{threads}",
+        str(get_ffmpeg_threads()),
         output,
     ]
     try:
@@ -219,7 +219,7 @@ async def get_video_thumbnail(video_file, duration):
     cmd = [
         "taskset",
         "-c",
-        f"{cores}",
+        get_ffmpeg_cores(),
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
@@ -235,7 +235,7 @@ async def get_video_thumbnail(video_file, duration):
         "-frames:v",
         "1",
         "-threads",
-        f"{threads}",
+        str(get_ffmpeg_threads()),
         output,
     ]
     try:
@@ -265,7 +265,7 @@ async def get_multiple_frames_thumbnail(video_file, layout, keep_screenshots):
     cmd = [
         "taskset",
         "-c",
-        f"{cores}",
+        get_ffmpeg_cores(),
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
@@ -283,7 +283,7 @@ async def get_multiple_frames_thumbnail(video_file, layout, keep_screenshots):
         "-f",
         "mjpeg",
         "-threads",
-        f"{threads}",
+        str(get_ffmpeg_threads()),
         output,
     ]
     try:
@@ -456,7 +456,7 @@ class FFMpeg:
             cmd = [
                 "taskset",
                 "-c",
-                f"{cores}",
+                get_ffmpeg_cores(),
                 "ffmpeg",
                 "-hide_banner",
                 "-loglevel",
@@ -472,7 +472,7 @@ class FFMpeg:
                 "-c:a",
                 "aac",
                 "-threads",
-                f"{threads}",
+                str(get_ffmpeg_threads()),
                 output,
             ]
             if ext == "mp4":
@@ -485,7 +485,7 @@ class FFMpeg:
             cmd = [
                 "taskset",
                 "-c",
-                f"{cores}",
+                get_ffmpeg_cores(),
                 "ffmpeg",
                 "-hide_banner",
                 "-loglevel",
@@ -499,7 +499,7 @@ class FFMpeg:
                 "-c",
                 "copy",
                 "-threads",
-                f"{threads}",
+                str(get_ffmpeg_threads()),
                 output,
             ]
         if self._listener.is_cancelled:
@@ -539,7 +539,7 @@ class FFMpeg:
         cmd = [
             "taskset",
             "-c",
-            f"{cores}",
+            get_ffmpeg_cores(),
             "ffmpeg",
             "-hide_banner",
             "-loglevel",
@@ -549,7 +549,7 @@ class FFMpeg:
             "-i",
             audio_file,
             "-threads",
-            f"{threads}",
+            str(get_ffmpeg_threads()),
             output,
         ]
         if self._listener.is_cancelled:
@@ -612,7 +612,7 @@ class FFMpeg:
         cmd = [
             "taskset",
             "-c",
-            f"{cores}",
+            get_ffmpeg_cores(),
             "ffmpeg",
             "-hide_banner",
             "-loglevel",
@@ -632,7 +632,7 @@ class FFMpeg:
             "-c:a",
             "aac",
             "-threads",
-            f"{threads}",
+            str(get_ffmpeg_threads()),
             output_file,
         ]
 
@@ -679,7 +679,7 @@ class FFMpeg:
             cmd = [
                 "taskset",
                 "-c",
-                f"{cores}",
+                get_ffmpeg_cores(),
                 "ffmpeg",
                 "-hide_banner",
                 "-loglevel",
@@ -703,7 +703,7 @@ class FFMpeg:
                 "-c",
                 "copy",
                 "-threads",
-                f"{threads}",
+                str(get_ffmpeg_threads()),
                 out_path,
             ]
             if not multi_streams:

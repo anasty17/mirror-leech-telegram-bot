@@ -27,6 +27,7 @@ class Config:
     EXCLUDED_EXTENSIONS = ""
     INCLUDED_EXTENSIONS = ""
     FFMPEG_CMDS = {}
+    FFMPEG_CORES = 0
     FILELION_API = ""
     FILES_LINKS = False
     GALLERY_DL_OPTIONS = {}
