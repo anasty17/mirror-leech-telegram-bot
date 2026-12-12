@@ -44,6 +44,9 @@ from ..helper.mirror_leech_utils.download_utils.tldv_downloader import (
 from ..helper.mirror_leech_utils.download_utils.direct_link_generator import (
     direct_link_generator,
 )
+from ..helper.mirror_leech_utils.download_utils.mega_downloader import (
+    add_mega_download,
+)
 from ..helper.mirror_leech_utils.download_utils.gd_download import add_gd_download
 from ..helper.mirror_leech_utils.download_utils.jd_download import add_jd_download
 from ..helper.mirror_leech_utils.download_utils.qbit_download import add_qb_torrent
@@ -482,6 +485,8 @@ class Mirror(TaskListener):
             await TelegramDownloadHelper(self).add_download(
                 reply_to, f"{path}/", session
             )
+        elif isinstance(self.link, dict) and self.link.get("mega"):
+            await add_mega_download(self, path)
         elif isinstance(self.link, dict):
             await add_direct_download(self, path)
         elif self.is_jd:
