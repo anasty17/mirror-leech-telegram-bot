@@ -99,6 +99,12 @@ QUEUE_UPLOAD = 0
 RSS_DELAY = 600
 RSS_CHAT = ""
 RSS_SIZE_LIMIT = 0
+# Watch Folder (files dropped here are mirrored/leeched automatically)
+WATCH_FOLDER = ""
+WATCH_FOLDER_INTERVAL = 30
+WATCH_FOLDER_SETTLE = 30
+WATCH_FOLDER_LEECH = True
+WATCH_FOLDER_CHAT_ID = ""
 # Torrent Search
 SEARCH_API_LINK = ""
 SEARCH_LIMIT = 0

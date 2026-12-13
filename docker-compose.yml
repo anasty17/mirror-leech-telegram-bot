@@ -4,3 +4,6 @@ services:
     command: bash start.sh
     restart: on-failure
     network_mode: "host"
+    volumes:
+      # Drop files here and they get mirrored/leeched (set WATCH_FOLDER=/app/watch in config.py)
+      - ./watch:/app/watch:z

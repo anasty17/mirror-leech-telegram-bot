@@ -39,6 +39,7 @@ async def main():
         get_packages_version,
         restart_notification,
     )
+    from .modules.watch_folder import start_watch_folder
 
     await gather(
         save_settings(),
@@ -50,6 +51,8 @@ async def main():
         telegraph.create_account(),
         rclone_serve_booter(),
     )
+
+    start_watch_folder()
 
 
 bot_loop.run_until_complete(main())
