@@ -13,7 +13,7 @@ from time import time
 from aioshutil import rmtree
 
 from ... import LOGGER, DOWNLOAD_DIR
-from .bot_utils import cmd_exec, sync_to_async, get_ffmpeg_cores, get_ffmpeg_threads
+from .bot_utils import cmd_exec, sync_to_async, get_ffmpeg_cores
 from .files_utils import get_mime_type, is_archive, is_archive_split
 from .status_utils import time_to_seconds
 
@@ -145,8 +145,6 @@ async def take_ss(video_file, ss_nb) -> bool:
                 "1",
                 "-frames:v",
                 "1",
-                "-threads",
-                str(get_ffmpeg_threads()),
                 output,
             ]
             cap_time += interval
@@ -188,8 +186,6 @@ async def get_audio_thumbnail(audio_file):
         "-an",
         "-vcodec",
         "copy",
-        "-threads",
-        str(get_ffmpeg_threads()),
         output,
     ]
     try:
@@ -234,8 +230,6 @@ async def get_video_thumbnail(video_file, duration):
         "1",
         "-frames:v",
         "1",
-        "-threads",
-        str(get_ffmpeg_threads()),
         output,
     ]
     try:
@@ -282,8 +276,6 @@ async def get_multiple_frames_thumbnail(video_file, layout, keep_screenshots):
         "1",
         "-f",
         "mjpeg",
-        "-threads",
-        str(get_ffmpeg_threads()),
         output,
     ]
     try:
@@ -471,8 +463,6 @@ class FFMpeg:
                 "libx264",
                 "-c:a",
                 "aac",
-                "-threads",
-                str(get_ffmpeg_threads()),
                 output,
             ]
             if ext == "mp4":
@@ -498,8 +488,6 @@ class FFMpeg:
                 "0",
                 "-c",
                 "copy",
-                "-threads",
-                str(get_ffmpeg_threads()),
                 output,
             ]
         if self._listener.is_cancelled:
@@ -548,8 +536,6 @@ class FFMpeg:
             "pipe:1",
             "-i",
             audio_file,
-            "-threads",
-            str(get_ffmpeg_threads()),
             output,
         ]
         if self._listener.is_cancelled:
@@ -631,8 +617,6 @@ class FFMpeg:
             "libx264",
             "-c:a",
             "aac",
-            "-threads",
-            str(get_ffmpeg_threads()),
             output_file,
         ]
 
@@ -702,8 +686,6 @@ class FFMpeg:
                 "-2",
                 "-c",
                 "copy",
-                "-threads",
-                str(get_ffmpeg_threads()),
                 out_path,
             ]
             if not multi_streams:

@@ -27,16 +27,11 @@ COMMAND_USAGE = {}
 THREAD_POOL = ThreadPoolExecutor(max_workers=500)
 
 
-def get_ffmpeg_threads():
+def get_ffmpeg_cores():
     total = cpu_count() or 1
     wanted = Config.FFMPEG_CORES
-    if wanted <= 0:
-        return max(1, total // 2)
-    return min(wanted, total)
-
-
-def get_ffmpeg_cores():
-    return ",".join(str(i) for i in reversed(range(get_ffmpeg_threads())))
+    count = max(1, total // 2) if wanted <= 0 else min(wanted, total)
+    return ",".join(str(i) for i in reversed(range(count)))
 
 
 class SetInterval:
