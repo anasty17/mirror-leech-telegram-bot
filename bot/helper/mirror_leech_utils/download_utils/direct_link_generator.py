@@ -18,6 +18,7 @@ from ...ext_utils.exceptions import DirectDownloadLinkException
 from ...ext_utils.help_messages import PASSWORD_ERROR_MESSAGE
 from ...ext_utils.links_utils import is_share_link
 from ...ext_utils.status_utils import speed_string_to_bytes
+from .mega_client import parse_mega_link
 from .url_shortener_bypass import bypass_shortener, is_url_shortener
 
 user_agent = (
@@ -254,47 +255,7 @@ def transfer_it(url):
 
 
 def mega(url):
-    api = "https://megadl.the-zake.workers.dev/api/mega"
-    deadline = time() + 120
-    try:
-        data = get(api, params={"url": url}, timeout=40).json()
-        if "error" in data:
-            raise DirectDownloadLinkException(f"ERROR: {data.get('message') or data['error']}")
-    except DirectDownloadLinkException:
-        raise
-    except Exception as e:
-        raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}: {e}")
-
-    job_id = data.get("job_id")
-    while data.get("state") not in ("completed", "partial", "failed", "expired"):
-        remaining = deadline - time()
-        if remaining <= 2:
-            break
-        sleep(2)
-        try:
-            data = get(f"{api}/status", params={"id": job_id}, timeout=min(20, remaining)).json()
-        except Exception:
-            break
-
-    if data.get("state") in ("failed", "expired"):
-        raise DirectDownloadLinkException(f"ERROR: Job {data.get('state')}")
-
-    files = [f for f in data.get("files", []) if f.get("download_url")]
-    if not files:
-        raise DirectDownloadLinkException("ERROR: No downloadable files found")
-
-    if len(files) == 1:
-        return files[0]["download_url"]
-
-    details = {"contents": [], "title": data.get("name") or "Mega", "total_size": 0}
-    for f in files:
-        details["total_size"] += f.get("size") or 0
-        details["contents"].append({
-            "url": f["download_url"],
-            "filename": f["name"],
-            "path": "",
-        })
-    return details
+    return {"mega": parse_mega_link(url)}
 
 
 def koramaup(url):
