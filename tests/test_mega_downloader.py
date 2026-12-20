@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import random
+import re
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -93,6 +94,12 @@ def mega(monkeypatch):
         return None
 
     message_utils.send_status_message = send_status_message
+    message_utils.sent = []
+
+    async def send_message(message, text, *args, **kwargs):
+        message_utils.sent.append(text)
+
+    message_utils.send_message = send_message
 
     for name, module in {
         "bot": bot,
@@ -145,11 +152,13 @@ class _Listener:
         self.errors.append(message)
 
 class _Response:
-    def __init__(self, body, headers, status=200):
+    """Mega's CDN takes the range as a /start-end suffix on the URL."""
+
+    def __init__(self, body, rng, status=200):
         self.status_code = status
         start, end = 0, len(body) - 1
-        if (rng := (headers or {}).get("Range", "")).startswith("bytes="):
-            first, _, last = rng[6:].partition("-")
+        if rng:
+            first, _, last = rng.partition("-")
             start = int(first)
             if last:
                 end = min(end, int(last))
@@ -180,10 +189,12 @@ class _CDN:
         self.urls = []
 
     def stream(self, method, url, headers=None):
-        self.urls.append(url)
+        base, _, rng = url.rpartition("/")
+        assert re.fullmatch(r"\d+-\d+", rng), url
+        self.urls.append(base)
         if self._statuses:
-            return _Response(self.body, headers, status=self._statuses.pop(0))
-        return _Response(self.body, headers)
+            return _Response(self.body, rng, status=self._statuses.pop(0))
+        return _Response(self.body, rng)
 
     def get(self, url, headers=None):
         return self.stream("GET", url, headers)
@@ -345,3 +356,102 @@ async def test_403_aborts_the_rest_of_the_folder(mega, tmp_path, monkeypatch):
 
     assert calls == ["a"]
     assert listener.errors == ["Mega: CDN answered HTTP 403"]
+
+
+async def test_509_quota_aborts_without_retrying(mega, tmp_path, monkeypatch):
+    sleeps = []
+
+    async def _sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(mega, "sleep", _sleep)
+    cdn = _CDN(b"", statuses=(509,))
+    downloader = mega.MegaDownloader(_Listener())
+
+    with pytest.raises(mega._CdnForbidden, match="quota"):
+        await downloader._download_file(
+            cdn, _item(1024), "FOLDER", str(tmp_path / "out.bin")
+        )
+    assert sleeps == []
+
+
+async def test_failed_files_are_reported_to_the_user(mega, tmp_path, monkeypatch):
+    listener = _Listener()
+    downloader = mega.MegaDownloader(listener)
+
+    async def half(client, item, folder, dest):
+        if item["name"] == "b":
+            raise ConnectionError("boom")
+        return True
+
+    monkeypatch.setattr(downloader, "_download_file", half)
+    files = [
+        {"handle": "A", "name": "a", "path": "", "size": 1},
+        {"handle": "B", "name": "b", "path": "", "size": 1},
+    ]
+    await downloader._run(None, str(tmp_path), "FOLDER", files, False)
+
+    sent = sys.modules["bot.helper.telegram_helper.message_utils"].sent
+    assert listener.errors == []
+    assert len(sent) == 1 and "1 of 2" in sent[0] and "b (boom)" in sent[0]
+
+
+async def test_restart_with_new_size_does_not_double_count(
+    mega, tmp_path, monkeypatch
+):
+    plain = bytes(range(256)) * 40
+    cdn = _CDN(_ciphertext(mega, plain), statuses=(200, 410))
+    monkeypatch.setattr(mega, "sleep", _no_sleep)
+
+    # first answer is cut short so the file restarts with the right size
+    item = _item(len(plain) + 32)
+
+    async def fake_file_cdn(client, folder, handle):
+        return _SEALED, len(plain)
+
+    monkeypatch.setattr(mega, "file_cdn", fake_file_cdn)
+    downloader = mega.MegaDownloader(_Listener())
+    dest = tmp_path / "out.bin"
+    await downloader._download_file(cdn, item, "FOLDER", str(dest))
+
+    assert dest.read_bytes() == plain
+    assert downloader.processed_bytes == len(plain)
+
+
+@pytest.mark.parametrize(
+    "link,single",
+    [
+        ({"kind": "folder", "handle": "F", "key": "K"}, False),
+        (
+            {
+                "kind": "folder",
+                "handle": "F",
+                "key": "K",
+                "target": "X",
+                "target_kind": "file",
+            },
+            True,
+        ),
+    ],
+)
+async def test_one_file_folder_keeps_its_folder(mega, monkeypatch, link, single):
+    listener = _Listener()
+    listener.link = {"mega": link}
+    downloader = mega.MegaDownloader(listener)
+    seen = {}
+
+    async def fake_list(client, handle, key, target="", target_kind=""):
+        name = "movie.mkv" if target_kind == "file" else "My Movie"
+        return {
+            "name": name,
+            "files": [{"handle": "X", "name": "movie.mkv", "path": "", "size": 1}],
+        }
+
+    async def fake_run(client, path, folder_handle, files, is_single):
+        seen["single"] = is_single
+
+    monkeypatch.setattr(mega, "list_folder", fake_list)
+    monkeypatch.setattr(downloader, "_run", fake_run)
+    await downloader.add_download("/tmp/x")
+
+    assert seen["single"] is single

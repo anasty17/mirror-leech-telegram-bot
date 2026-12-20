@@ -3,6 +3,7 @@ from gallery_dl import extractor
 from .. import LOGGER, bot_loop, task_dict_lock, DOWNLOAD_DIR
 from ..core.config_manager import Config
 from ..helper.ext_utils.bot_utils import (
+    safe_eval,
     arg_parser,
     COMMAND_USAGE,
 )
@@ -17,7 +18,7 @@ from ..helper.telegram_helper.message_utils import send_message
 def _check_gallery_dl_link(link):
     try:
         return extractor.find(link) is not None
-    except Exception:
+    except:
         return False
 
 
@@ -90,7 +91,7 @@ class GalleryDL(TaskListener):
             self.multi = 0
 
         try:
-            opt = eval(args["-opt"]) if args["-opt"] else {}
+            opt = safe_eval(args["-opt"]) if args["-opt"] else {}
         except Exception as e:
             LOGGER.error(e)
             opt = {}

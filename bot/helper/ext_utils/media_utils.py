@@ -638,7 +638,7 @@ class FFMpeg:
         else:
             try:
                 stderr = stderr.decode().strip()
-            except Exception:
+            except:
                 stderr = "Unable to decode the error!"
             LOGGER.error(
                 f"{stderr}. Something went wrong while creating sample video, mostly file is corrupted. Path: {video_file}"

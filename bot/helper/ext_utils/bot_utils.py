@@ -1,4 +1,4 @@
-from ast import literal_eval
+from ast import Constant, Name, NodeTransformer, literal_eval, parse
 from os import cpu_count
 from httpx import AsyncClient
 from asyncio.subprocess import PIPE
@@ -25,6 +25,27 @@ from .help_messages import (
 COMMAND_USAGE = {}
 
 THREAD_POOL = ThreadPoolExecutor(max_workers=500)
+
+
+class _FloatSpecials(NodeTransformer):
+    """float("inf") / float("nan") -> constants, the only call allowed."""
+
+    def visit_Call(self, node):
+        if (
+            isinstance(node.func, Name)
+            and node.func.id == "float"
+            and len(node.args) == 1
+            and not node.keywords
+            and isinstance(node.args[0], Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            return Constant(float(node.args[0].value))
+        return node
+
+
+def safe_eval(text):
+    tree = _FloatSpecials().visit(parse(text.strip(), mode="eval"))
+    return literal_eval(tree)
 
 
 def get_ffmpeg_cores():
@@ -214,10 +235,12 @@ def get_size_bytes(size):
 
 
 async def get_content_type(url):
+    """Content-Type of a link. Only the headers are read: a plain GET would
+    download the whole file."""
     try:
-        async with AsyncClient() as client:
-            response = await client.get(url, allow_redirects=True, verify=False)
-            return response.headers.get("Content-Type")
+        async with AsyncClient(follow_redirects=True, timeout=30) as client:
+            async with client.stream("GET", url) as response:
+                return response.headers.get("Content-Type")
     except:
         return None
 

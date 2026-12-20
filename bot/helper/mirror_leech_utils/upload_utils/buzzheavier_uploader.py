@@ -1,6 +1,7 @@
 from logging import getLogger
 from time import time
 from os import path as ospath, walk
+from urllib.parse import quote
 import traceback
 from aiofiles.os import path as aiopath
 from aiofiles import open as aiopen
@@ -27,13 +28,24 @@ class BuzzHeavierUploader:
         self._start_time = time()
         self._files = 0
         self._folders = 0
+        self._failed = 0
+        self._last_error = ""
         self._root_id_cache = None
         self._client = None
         self._account_id = (Config.BUZZHEAVIER_ACCOUNT_ID or "").strip()
         self.user_settings()
 
     def user_settings(self):
-        if self._listener.up_dest.startswith("mt:"):
+        # up_dest is "", ID, bh, bh:ID, or any of them after "mt:". The folder
+        # id is used as it is: an id may itself start with "bh"
+        dest = self._listener.up_dest
+        own_account = dest.startswith("mt:")
+        dest = dest.removeprefix("mt:")
+        if dest == "bh":
+            dest = ""
+        elif dest.startswith("bh:"):
+            dest = dest.removeprefix("bh:")
+        if own_account:
             self._account_id = self._listener.user_dict.get(
                 "BUZZHEAVIER_ACCOUNT_ID", ""
             ).strip()
@@ -41,15 +53,10 @@ class BuzzHeavierUploader:
                 raise ValueError(
                     "BUZZHEAVIER_ACCOUNT_ID is required to be filled in user settings to upload to your own account!"
                 )
-            self._listener.up_dest = (
-                self._listener.up_dest.removeprefix("mt:")
-                .removeprefix("bh")
-                .removeprefix(":")
-                or self._listener.user_dict.get("BUZZHEAVIER_FOLDER_ID", "").strip()
-            )
-        self._listener.up_dest = self._listener.up_dest.removeprefix("bh").removeprefix(
-            ":"
-        )
+            dest = dest or self._listener.user_dict.get(
+                "BUZZHEAVIER_FOLDER_ID", ""
+            ).strip()
+        self._listener.up_dest = dest
 
     @property
     def processed_bytes(self):
@@ -137,7 +144,8 @@ class BuzzHeavierUploader:
         if not parent_id:
             parent_id = await self._get_root_id()
 
-        url = f"{_UPLOAD_BASE}/{parent_id}/{file_name}"
+        # quoted, or a "#" or "?" in the name cuts it short
+        url = f"{_UPLOAD_BASE}/{parent_id}/{quote(file_name, safe='')}"
 
         headers = {
             "Content-Type": "application/octet-stream",
@@ -166,16 +174,21 @@ class BuzzHeavierUploader:
         return f"https://buzzheavier.com/{file_id}"
 
     async def _upload_dir(self, directory, parent_id):
+        directory = ospath.abspath(directory)
         entries = await sync_to_async(lambda: list(walk(directory)))
+        # remote id of each local folder, so a subfolder is made in its own
+        # parent and not in the folder walked just before it
+        folder_ids = {directory: parent_id}
 
         for root, _, files in entries:
 
             if self._listener.is_cancelled:
                 return
 
-            if root != directory:
-                folder_name = ospath.basename(root)
-                parent_id = await self._create_directory(folder_name, parent_id)
+            if root not in folder_ids:
+                folder_ids[root] = await self._create_directory(
+                    ospath.basename(root), folder_ids[ospath.dirname(root)]
+                )
                 self._folders += 1
 
             for file in sorted(files):
@@ -183,10 +196,11 @@ class BuzzHeavierUploader:
 
                 if await aiopath.isfile(path):
                     try:
-                        await self._upload_file(path, parent_id)
+                        await self._upload_file(path, folder_ids[root])
                     except Exception as e:
-                        LOGGER.error(f"Upload error: {e}")
-                        continue
+                        self._failed += 1
+                        self._last_error = str(e)
+                        LOGGER.error(f"Upload error: {e} - File Path: {path}")
 
     async def upload(self):
         try:
@@ -214,6 +228,16 @@ class BuzzHeavierUploader:
             if self._listener.is_cancelled:
                 return
 
+            if not self._files:
+                await self._listener.on_upload_error(
+                    f"Files Corrupted or unable to upload. {self._last_error}"
+                    if self._failed
+                    else "No files were found to upload"
+                )
+                return
+
+            # the watch folder keeps the original when any file failed
+            self._listener.failed_files = self._failed
             await self._listener.on_upload_complete(
                 link,
                 self._files,
@@ -231,3 +255,8 @@ class BuzzHeavierUploader:
             if self._client:
                 await self._client.aclose()
                 self._client = None
+
+    async def cancel_task(self):
+        self._listener.is_cancelled = True
+        LOGGER.info(f"Cancelling Upload: {self._listener.name}")
+        await self._listener.on_upload_error("your upload has been stopped!")

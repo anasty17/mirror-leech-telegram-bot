@@ -63,7 +63,6 @@ from .ext_utils.media_utils import (
 )
 from .telegram_helper.message_utils import (
     send_message,
-    send_rich_message,
     send_status_message,
     get_tg_link_message,
     temp_download,
@@ -97,6 +96,7 @@ class TaskConfig:
         self._alldebrid_magnet_id = 0
         self._torbox_torrent_id = 0
         self._torbox_web_id = 0
+        self._torbox_token = ""
         self.is_leech = False
         self.is_qbit = False
         self.is_nzb = False
@@ -286,35 +286,32 @@ class TaskConfig:
             self.user_dict.get("DEFAULT_UPLOAD", "") or Config.DEFAULT_UPLOAD
         )
         direct_uploads = {"cb", "lb", "pd", "vf", "imgur", "ic", "ibb", "kf"}
+        # bh, bh:ID, mt:bh or mt:bh:ID
+        bh_dest = self.up_dest in {"bh", "mt:bh"} or self.up_dest.startswith(
+            ("bh:", "mt:bh:")
+        )
         if self.is_leech:
-            if (
-                self.up_dest in {"gf", "bh"} | direct_uploads
-                or self.up_dest.startswith(("bh:", "mt:bh:"))
-            ):
+            if self.up_dest in {"gf"} | direct_uploads or bh_dest:
                 raise ValueError(
                     "GoFile/BuzzHeavier and direct host uploads are mirror-only, use /mirror instead of leech!"
                 )
             default_upload = ""
-        if (
-            default_upload == "bh"
-            or self.up_dest == "bh"
-            or self.up_dest.startswith(("bh:", "mt:bh:"))
-        ):
+        if default_upload == "bh" or bh_dest:
             if not self.up_dest and default_upload == "bh":
                 self.up_dest = (
                     self.user_dict.get("BUZZHEAVIER_FOLDER_ID")
                     or Config.BUZZHEAVIER_FOLDER_ID
                 )
-            if self.user_dict.get("USER_TOKENS", False) and (
-                self.up_dest and not self.up_dest.startswith("mt:")
-            ):
-                self.up_dest = f"mt:{self.up_dest}"
-            if self.up_dest.startswith("mt:") and not self.user_dict.get(
-                "BUZZHEAVIER_ACCOUNT_ID"
-            ):
-                raise ValueError(
-                    "BUZZHEAVIER_ACCOUNT_ID is required to be filled in user settings to upload to your own account!"
-                )
+            if self.user_dict.get(
+                "USER_TOKENS", False
+            ) and not self.up_dest.startswith("mt:"):
+                # with no folder set it is still the user's own account
+                self.up_dest = f"mt:{self.up_dest or 'bh'}"
+            if self.up_dest.startswith("mt:"):
+                if not self.user_dict.get("BUZZHEAVIER_ACCOUNT_ID"):
+                    raise ValueError(
+                        "BUZZHEAVIER_ACCOUNT_ID is required to be filled in user settings to upload to your own account!"
+                    )
             elif not Config.BUZZHEAVIER_ACCOUNT_ID:
                 raise ValueError(
                     "BUZZHEAVIER_ACCOUNT_ID is required to be filled in config to upload to Buzzheavier!"

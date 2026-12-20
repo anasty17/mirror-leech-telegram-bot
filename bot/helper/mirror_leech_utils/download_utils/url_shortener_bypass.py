@@ -8,7 +8,7 @@ through the regular host handlers.
 """
 
 from re import search
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from curl_cffi import requests as cffi_requests
 
@@ -23,13 +23,17 @@ _CSRF_PATTERN = (
 )
 
 
+def _is_ouo(domain):
+    return any(domain == d or domain.endswith(f".{d}") for d in _OUO_DOMAINS)
+
+
 def is_url_shortener(domain):
-    return any(d in domain for d in _OUO_DOMAINS) if domain else False
+    return _is_ouo(domain.lower()) if domain else False
 
 
 def bypass_shortener(link):
-    domain = urlparse(link).hostname or ""
-    if any(d in domain for d in _OUO_DOMAINS):
+    domain = (urlparse(link).hostname or "").lower()
+    if _is_ouo(domain):
         return _ouo(link)
     raise DirectDownloadLinkException(f"ERROR: No bypasser for {domain}")
 
@@ -47,13 +51,19 @@ def _ouo(link):
     SETTINGS, so curl_cffi's chrome impersonation is required — stdlib
     requests/httpx gets 403.
     """
-    normalized = link.replace("ouo.press", "ouo.io")
-    parsed = urlparse(normalized)
-    short_id = parsed.path.rsplit("/", 1)[-1]
+    parsed = urlparse(link)
+    # ouo.io/qs/<id>?s=<target> already carries the target
+    if target := parse_qs(parsed.query).get("s", [""])[0]:
+        if urlparse(target).scheme in ("http", "https"):
+            return target
+
+    parsed = parsed._replace(scheme="https", netloc="ouo.io")
+    normalized = parsed.geturl()
+    short_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
     if not short_id:
         raise DirectDownloadLinkException("ERROR: ouo: empty id segment")
 
-    base = f"{parsed.scheme}://{parsed.netloc}"
+    base = "https://ouo.io"
     go_url = f"{base}/go/{short_id}"
     final_url = f"{base}/xreallcygo/{short_id}"
 
@@ -73,7 +83,7 @@ def _ouo(link):
             r2 = s.post(
                 go_url,
                 data={"_token": tok1, "x-token": "", "v-token": "vm"},
-                headers={"Origin": "https://ouo.io", "Referer": normalized},
+                headers={"Origin": base, "Referer": normalized},
                 allow_redirects=False,
             )
             if r2.status_code == 403:
@@ -93,7 +103,7 @@ def _ouo(link):
             r3 = s.post(
                 final_url,
                 data={"_token": tok2, "x-token": ""},
-                headers={"Origin": "https://ouo.io", "Referer": go_url},
+                headers={"Origin": base, "Referer": go_url},
                 allow_redirects=False,
             )
             location = r3.headers.get("Location", "")
@@ -101,7 +111,7 @@ def _ouo(link):
                 raise DirectDownloadLinkException(
                     f"ERROR: ouo: /xreallcygo/ status {r3.status_code} (location={location!r})"
                 )
-            return location
+            return urljoin(final_url, location)
     except DirectDownloadLinkException:
         raise
     except Exception as e:

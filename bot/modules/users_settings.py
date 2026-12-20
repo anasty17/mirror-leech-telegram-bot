@@ -23,6 +23,7 @@ from ..helper.ext_utils.media_utils import create_thumb
 from ..helper.telegram_helper.button_build import ButtonMaker
 from ..helper.ext_utils.help_messages import user_settings_text
 from ..helper.ext_utils.bot_utils import (
+    safe_eval,
     update_user_ldata,
     new_task,
     get_size_bytes,
@@ -47,6 +48,45 @@ leech_options = [
 rclone_options = ["RCLONE_CONFIG", "RCLONE_PATH", "RCLONE_FLAGS"]
 gdrive_options = ["TOKEN_PICKLE", "GDRIVE_ID", "INDEX_URL"]
 uploaders_options = ["BUZZHEAVIER_ACCOUNT_ID", "BUZZHEAVIER_FOLDER_ID"]
+# per-user keys for the direct host uploads (-up cb, pd, vf, kf, imgur, ic, ibb)
+host_key_options = {
+    "CATBOX_USER_HASH": "Catbox User Hash",
+    "PIXELDRAIN_API_KEY": "Pixeldrain API Key",
+    "VIKINGFILE_USER_HASH": "VikingFile User Hash",
+    "KRAKENFILES_API_KEY": "KrakenFiles API Key",
+    "IMGUR_CLIENT_ID": "Imgur Client ID",
+    "IMGCHEST_API_KEY": "ImgChest API Key",
+    "IMGBB_API_KEY": "ImgBB API Key",
+}
+uploaders_options += list(host_key_options)
+downloaders_options = ["TLDV_TOKEN", "TORBOX_API_KEY", "ALLDEBRID_API_KEY"]
+
+
+def _has_setting(user_dict, key):
+    """The user's own value, else the owner's config value unless the user
+    cleared it (key present but empty)."""
+    if user_dict.get(key, False):
+        return True
+    return key not in user_dict and bool(getattr(Config, key, None))
+
+
+def _setting_value(user_dict, key):
+    """What the settings menu shows for `key`."""
+    if user_dict.get(key, False):
+        return user_dict[key]
+    if key not in user_dict and (value := getattr(Config, key, None)):
+        return value
+    return "None"
+
+
+def _key_state(user_dict, key):
+    """Like _setting_value for secrets: says where the key comes from but
+    never shows it, since others can see the settings message."""
+    if user_dict.get(key, False):
+        return "Exists (your own)"
+    if getattr(Config, key, ""):
+        return "Exists (from owner config)"
+    return "None"
 
 
 async def get_user_settings(from_user, stype="main"):
@@ -71,21 +111,11 @@ async def get_user_settings(from_user, stype="main"):
         buttons.data_button(
             "Leech Destination", f"userset {user_id} menu LEECH_DUMP_CHAT"
         )
-        if user_dict.get("LEECH_DUMP_CHAT", False):
-            leech_dest = user_dict["LEECH_DUMP_CHAT"]
-        elif "LEECH_DUMP_CHAT" not in user_dict and Config.LEECH_DUMP_CHAT:
-            leech_dest = Config.LEECH_DUMP_CHAT
-        else:
-            leech_dest = "None"
+        leech_dest = _setting_value(user_dict, "LEECH_DUMP_CHAT")
         buttons.data_button(
             "Leech Prefix", f"userset {user_id} menu LEECH_FILENAME_PREFIX"
         )
-        if user_dict.get("LEECH_FILENAME_PREFIX", False):
-            lprefix = user_dict["LEECH_FILENAME_PREFIX"]
-        elif "LEECH_FILENAME_PREFIX" not in user_dict and Config.LEECH_FILENAME_PREFIX:
-            lprefix = Config.LEECH_FILENAME_PREFIX
-        else:
-            lprefix = "None"
+        lprefix = _setting_value(user_dict, "LEECH_FILENAME_PREFIX")
         if (
             user_dict.get("AS_DOCUMENT", False)
             or "AS_DOCUMENT" not in user_dict
@@ -194,21 +224,11 @@ async def get_user_settings(from_user, stype="main"):
         buttons.data_button(
             "Thumbnail Layout", f"userset {user_id} menu THUMBNAIL_LAYOUT"
         )
-        if user_dict.get("THUMBNAIL_LAYOUT", False):
-            thumb_layout = user_dict["THUMBNAIL_LAYOUT"]
-        elif "THUMBNAIL_LAYOUT" not in user_dict and Config.THUMBNAIL_LAYOUT:
-            thumb_layout = Config.THUMBNAIL_LAYOUT
-        else:
-            thumb_layout = "None"
+        thumb_layout = _setting_value(user_dict, "THUMBNAIL_LAYOUT")
         buttons.data_button(
             "Clone Dump Chats", f"userset {user_id} menu CLONE_DUMP_CHATS"
         )
-        if user_dict.get("CLONE_DUMP_CHATS", False):
-            cdc = user_dict["CLONE_DUMP_CHATS"]
-        elif "CLONE_DUMP_CHATS" not in user_dict and Config.CLONE_DUMP_CHATS:
-            cdc = Config.CLONE_DUMP_CHATS
-        else:
-            cdc = "None"
+        cdc = _setting_value(user_dict, "CLONE_DUMP_CHATS")
         buttons.data_button("Back", f"userset {user_id} back")
         buttons.data_button("Close", f"userset {user_id} close")
 
@@ -242,12 +262,7 @@ Files Links is <b>{fl}</b>
             rccpath = Config.RCLONE_PATH
         else:
             rccpath = "None"
-        if user_dict.get("RCLONE_FLAGS", False):
-            rcflags = user_dict["RCLONE_FLAGS"]
-        elif "RCLONE_FLAGS" not in user_dict and Config.RCLONE_FLAGS:
-            rcflags = Config.RCLONE_FLAGS
-        else:
-            rcflags = "None"
+        rcflags = _setting_value(user_dict, "RCLONE_FLAGS")
         text = f"""<u>Rclone Settings for {name}</u>
 Rclone Config <b>{rccmsg}</b>
 Rclone Path is <code>{rccpath}</code>
@@ -292,24 +307,38 @@ Stop Duplicate is <b>{sd_msg}</b>"""
         buttons.data_button(
             "Buzzheavier Folder ID", f"userset {user_id} menu BUZZHEAVIER_FOLDER_ID"
         )
+        for key, label in host_key_options.items():
+            buttons.data_button(label, f"userset {user_id} menu {key}")
         buttons.data_button("Back", f"userset {user_id} back")
         buttons.data_button("Close", f"userset {user_id} close")
-        if user_dict.get("BUZZHEAVIER_ACCOUNT_ID", False):
-            bh_acc = user_dict["BUZZHEAVIER_ACCOUNT_ID"]
-        else:
-            bh_acc = "None"
-        if user_dict.get("BUZZHEAVIER_FOLDER_ID", False):
-            bh_fol = user_dict["BUZZHEAVIER_FOLDER_ID"]
-        else:
-            bh_fol = "None"
+        bh_acc = user_dict.get("BUZZHEAVIER_ACCOUNT_ID") or "None"
+        bh_fol = user_dict.get("BUZZHEAVIER_FOLDER_ID") or "None"
         text = f"""<u>Uploaders Settings for {name}</u>
 Buzzheavier Account ID: {bh_acc}
 Buzzheavier Folder ID: {bh_fol}"""
+        for key, label in host_key_options.items():
+            text += f"\n{label}: {_key_state(user_dict, key)}"
+    elif stype == "downloaders":
+        buttons.data_button("TLDV Token", f"userset {user_id} menu TLDV_TOKEN")
+        buttons.data_button(
+            "TorBox API Key", f"userset {user_id} menu TORBOX_API_KEY"
+        )
+        buttons.data_button(
+            "AllDebrid API Key", f"userset {user_id} menu ALLDEBRID_API_KEY"
+        )
+        buttons.data_button("Back", f"userset {user_id} back")
+        buttons.data_button("Close", f"userset {user_id} close")
+
+        text = f"""<u>Downloaders Settings for {name}</u>
+TLDV Token: {_key_state(user_dict, "TLDV_TOKEN")}
+TorBox API Key: {_key_state(user_dict, "TORBOX_API_KEY")}
+AllDebrid API Key: {_key_state(user_dict, "ALLDEBRID_API_KEY")}"""
     else:
         buttons.data_button("Leech", f"userset {user_id} leech")
         buttons.data_button("Rclone", f"userset {user_id} rclone")
         buttons.data_button("Gdrive API", f"userset {user_id} gdrive")
         buttons.data_button("Uploaders", f"userset {user_id} uploaders")
+        buttons.data_button("Downloaders", f"userset {user_id} downloaders")
 
         upload_paths = user_dict.get("UPLOAD_PATHS", {})
         if not upload_paths and "UPLOAD_PATHS" not in user_dict and Config.UPLOAD_PATHS:
@@ -357,41 +386,21 @@ Buzzheavier Folder ID: {bh_fol}"""
         else:
             inc_ex = "None"
 
-        if user_dict.get("NAME_SUBSTITUTE", False):
-            ns_msg = "Added"
-        elif "NAME_SUBSTITUTE" not in user_dict and Config.NAME_SUBSTITUTE:
-            ns_msg = "Added"
-        else:
-            ns_msg = "None"
+        ns_msg = "Added" if _has_setting(user_dict, "NAME_SUBSTITUTE") else "None"
         buttons.data_button(
             "Name Substitute", f"userset {user_id} menu NAME_SUBSTITUTE"
         )
 
         buttons.data_button("YT-DLP Options", f"userset {user_id} menu YT_DLP_OPTIONS")
-        if user_dict.get("YT_DLP_OPTIONS", False):
-            ytopt = user_dict["YT_DLP_OPTIONS"]
-        elif "YT_DLP_OPTIONS" not in user_dict and Config.YT_DLP_OPTIONS:
-            ytopt = Config.YT_DLP_OPTIONS
-        else:
-            ytopt = "None"
+        ytopt = _setting_value(user_dict, "YT_DLP_OPTIONS")
 
         buttons.data_button(
             "Gallery-DL Options", f"userset {user_id} menu GALLERY_DL_OPTIONS"
         )
-        if user_dict.get("GALLERY_DL_OPTIONS", False):
-            gdlopt = user_dict["GALLERY_DL_OPTIONS"]
-        elif "GALLERY_DL_OPTIONS" not in user_dict and Config.GALLERY_DL_OPTIONS:
-            gdlopt = Config.GALLERY_DL_OPTIONS
-        else:
-            gdlopt = "None"
+        gdlopt = _setting_value(user_dict, "GALLERY_DL_OPTIONS")
 
         buttons.data_button("FFmpeg Cmds", f"userset {user_id} menu FFMPEG_CMDS")
-        if user_dict.get("FFMPEG_CMDS", False):
-            ffc = "Exists"
-        elif "FFMPEG_CMDS" not in user_dict and Config.FFMPEG_CMDS:
-            ffc = "Exists"
-        else:
-            ffc = "None"
+        ffc = "Exists" if _has_setting(user_dict, "FFMPEG_CMDS") else "None"
 
         if user_dict:
             buttons.data_button("Reset All", f"userset {user_id} reset all")
@@ -461,7 +470,7 @@ async def add_one(_, message, option):
     value = message.text
     if value.startswith("{") and value.endswith("}"):
         try:
-            value = eval(value)
+            value = safe_eval(value)
             if user_dict[option]:
                 user_dict[option].update(value)
             else:
@@ -520,7 +529,7 @@ async def set_option(_, message, option):
     ]:
         if value.startswith("{") and value.endswith("}"):
             try:
-                value = eval(value)
+                value = safe_eval(value)
             except Exception as e:
                 await send_message(message, str(e))
                 return
@@ -569,6 +578,8 @@ async def get_menu(option, message, user_id):
         back_to = "gdrive"
     elif option in uploaders_options:
         back_to = "uploaders"
+    elif option in downloaders_options:
+        back_to = "downloaders"
     else:
         back_to = "back"
     buttons.data_button("Back", f"userset {user_id} {back_to}")
@@ -690,7 +701,7 @@ async def edit_user_settings(client, query):
         await query.answer("Not Yours!", show_alert=True)
     elif data[2] == "setevent":
         await query.answer()
-    elif data[2] in ["leech", "gdrive", "rclone", "uploaders"]:
+    elif data[2] in ["leech", "gdrive", "rclone", "uploaders", "downloaders"]:
         await query.answer()
         await update_user_settings(query, data[2])
     elif data[2] == "menu":

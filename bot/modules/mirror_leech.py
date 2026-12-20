@@ -1,10 +1,11 @@
+from secrets import token_urlsafe
 from aiofiles import open as aiopen
 from aiofiles.os import path as aiopath
 from os import path as ospath
 from base64 import b64encode
 from re import match as re_match
 
-from .. import LOGGER, bot_loop, task_dict_lock, DOWNLOAD_DIR
+from .. import LOGGER, bot_loop, task_dict, task_dict_lock, DOWNLOAD_DIR
 from ..helper.ext_utils.bot_utils import (
     get_content_type,
     sync_to_async,
@@ -26,15 +27,19 @@ from ..helper.mirror_leech_utils.download_utils.aria2_download import (
     add_aria2_download,
 )
 from ..helper.mirror_leech_utils.download_utils.alldebrid_resolver import (
+    user_api_key as alldebrid_user_key,
     alldebrid_resolve,
     alldebrid_resolve_magnet,
     alldebrid_resolve_torrent,
 )
 from ..helper.mirror_leech_utils.download_utils.torbox_resolver import (
+    fetch_torrent_file,
+    get_torbox_token,
     torbox_resolve,
     torbox_resolve_magnet,
     torbox_resolve_torrent,
 )
+from ..helper.mirror_leech_utils.status_utils.debrid_status import DebridStatus
 from ..helper.mirror_leech_utils.download_utils.direct_downloader import (
     add_direct_download,
 )
@@ -57,7 +62,11 @@ from ..helper.mirror_leech_utils.download_utils.rclone_download import (
 from ..helper.mirror_leech_utils.download_utils.telegram_download import (
     TelegramDownloadHelper,
 )
-from ..helper.telegram_helper.message_utils import send_message, get_tg_link_message
+from ..helper.telegram_helper.message_utils import (
+    send_message,
+    send_status_message,
+    get_tg_link_message,
+)
 
 
 class Mirror(TaskListener):
@@ -89,6 +98,69 @@ class Mirror(TaskListener):
         self.is_leech = is_leech
         self.is_jd = is_jd
         self.is_nzb = is_nzb
+
+    async def _read_torrent(self):
+        if await aiopath.exists(self.link):
+            async with aiopen(self.link, "rb") as f:
+                return await f.read()
+        return await fetch_torrent_file(self.link)
+
+    async def _debrid_resolve(self, service):
+        """Let TorBox/AllDebrid download the link, show it in /status while
+        it waits, then hand its direct links over.
+        Returns False when the task has ended."""
+        status = DebridStatus(self, token_urlsafe(10), service)
+        kwargs = {
+            "is_cancelled": lambda: self.is_cancelled,
+            "progress_callback": status.update,
+        }
+        try:
+            if service == "TorBox":
+                token = get_torbox_token(self)
+            async with task_dict_lock:
+                task_dict[self.mid] = status
+            if self.multi <= 1 and not self.is_rss:
+                await send_status_message(self.message)
+
+            if service == "AllDebrid":
+                if is_magnet(self.link):
+                    resolved = await alldebrid_resolve_magnet(self.link, **kwargs)
+                else:
+                    resolved = await alldebrid_resolve_torrent(
+                        await self._read_torrent(),
+                        ospath.basename(self.link),
+                        **kwargs,
+                    )
+            elif is_magnet(self.link):
+                resolved = await torbox_resolve_magnet(token, self.link, **kwargs)
+            elif self.link.endswith(".torrent"):
+                resolved = await torbox_resolve_torrent(
+                    token,
+                    await self._read_torrent(),
+                    ospath.basename(self.link),
+                    **kwargs,
+                )
+            else:
+                resolved = await torbox_resolve(token, self.link, **kwargs)
+        except Exception as e:
+            if not self.is_cancelled:
+                LOGGER.info(f"{service}: {e}")
+                await self.on_download_error(str(e))
+            return False
+
+        if service == "TorBox":
+            self._torbox_token = token
+            self._torbox_torrent_id = resolved.pop("torbox_torrent_id", 0)
+            self._torbox_web_id = resolved.pop("torbox_web_id", 0)
+        else:
+            self._alldebrid_magnet_id = resolved.pop("magnet_id", 0)
+        if self.is_cancelled:
+            await self.remove_debrid_items()
+            return False
+        self.link = resolved
+        self.is_qbit = False
+        self.is_jd = False
+        return True
 
     async def new_event(self):
         text = self.message.text.split("\n")
@@ -140,6 +212,9 @@ class Mirror(TaskListener):
         self.up_dest = args["-up"]
         self.rc_flags = args["-rcf"]
         self.link = args["link"]
+        # -ap without -au is the password of a protected link (mega, gofile...)
+        # it is passed to the host handler, never added to the link
+        link_password = "" if args["-au"] else args["-ap"]
         self.compress = args["-z"]
         self.extract = args["-e"]
         self.join = args["-j"]
@@ -161,6 +236,9 @@ class Mirror(TaskListener):
         self.bot_trans = args["-bt"]
         self.user_trans = args["-ut"]
         self.is_alldebrid = args["-ad"]
+        if self.is_alldebrid:
+            # this task's own AllDebrid key, the config key is the fallback
+            alldebrid_user_key.set(self.user_dict.get("ALLDEBRID_API_KEY", ""))
         self.split_ext_suffix = args["-ses"]
         self.is_torbox = args["-tb"]
         self.ffmpeg_cmds = args["-ff"]
@@ -327,80 +405,19 @@ class Mirror(TaskListener):
             await self.remove_from_same_dir()
             return
 
-        if self.is_torbox:
-            try:
-                if is_magnet(self.link):
-                    resolved = await torbox_resolve_magnet(
-                        self.link,
-                        is_cancelled=lambda: self.is_cancelled,
-                    )
-                    self._torbox_torrent_id = resolved.get("torbox_torrent_id", 0)
-                    self.link = resolved
-
-                elif (
-                    isinstance(self.link, str)
-                    and self.link.endswith(".torrent")
-                    and await aiopath.exists(self.link)
-                ):
-                    async with aiopen(self.link, "rb") as f:
-                        torrent_bytes = await f.read()
-
-                    resolved = await torbox_resolve_torrent(
-                        torrent_bytes,
-                        ospath.basename(self.link),
-                        is_cancelled=lambda: self.is_cancelled,
-                    )
-                    self._torbox_torrent_id = resolved.get("torbox_torrent_id", 0)
-                    self.link = resolved
-
-            except DirectDownloadLinkException as e:
-                msg = str(e)
-                LOGGER.info(msg)
-                if msg.startswith("ERROR:"):
-                    await send_message(self.message, msg)
-                await self.remove_from_same_dir()
-                return
-            except Exception as e:
-                await send_message(self.message, e)
-                await self.remove_from_same_dir()
-                return
-
-        if self.is_alldebrid and (
+        if self.is_torbox and (
             is_magnet(self.link) or self.link.endswith(".torrent")
         ):
-            try:
-                if is_magnet(self.link):
-                    LOGGER.info("AllDebrid magnet route")
-                    resolved = await alldebrid_resolve_magnet(
-                        self.link,
-                        is_cancelled=lambda: self.is_cancelled,
-                    )
-                else:
-                    LOGGER.info(f"AllDebrid torrent file route: {self.link}")
-                    async with aiopen(self.link, "rb") as fh:
-                        torrent_bytes = await fh.read()
-                    resolved = await alldebrid_resolve_torrent(
-                        torrent_bytes,
-                        ospath.basename(self.link),
-                        is_cancelled=lambda: self.is_cancelled,
-                    )
-            except DirectDownloadLinkException as e:
-                msg = str(e)
-                LOGGER.info(msg)
-                if msg.startswith("ERROR:"):
-                    await send_message(self.message, msg)
-                    await self.remove_from_same_dir()
-                    return
-                resolved = None
-            except Exception as e:
-                await send_message(self.message, e)
-                await self.remove_from_same_dir()
+            if not await self._debrid_resolve("TorBox"):
                 return
-            if isinstance(resolved, dict):
-                self._alldebrid_magnet_id = resolved.get("magnet_id", 0)
-                self.link = resolved
-                self.is_jd = False
-                self.is_qbit = False
+
+        if (
+            self.is_alldebrid
+            and isinstance(self.link, str)
+            and (is_magnet(self.link) or self.link.endswith(".torrent"))
+        ):
+            if not await self._debrid_resolve("AllDebrid"):
+                return
 
         if (
             self.link
@@ -416,23 +433,7 @@ class Mirror(TaskListener):
             and not is_gdrive_id(self.link)
         ):
             if self.is_torbox:
-                try:
-                    resolved = await torbox_resolve(
-                        self.link,
-                        is_cancelled=lambda: self.is_cancelled,
-                    )
-                    self._torbox_web_id = resolved.get("torbox_web_id", 0)
-                    self.link = resolved
-                except DirectDownloadLinkException as e:
-                    msg = str(e)
-                    LOGGER.info(msg)
-                    if msg.startswith("ERROR:"):
-                        await send_message(self.message, msg)
-                    await self.remove_from_same_dir()
-                    return
-                except Exception as e:
-                    await send_message(self.message, e)
-                    await self.remove_from_same_dir()
+                if not await self._debrid_resolve("TorBox"):
                     return
 
             if self.is_alldebrid:
@@ -462,7 +463,7 @@ class Mirror(TaskListener):
                 ):
                     try:
                         self.link = await sync_to_async(
-                            direct_link_generator, self.link
+                            direct_link_generator, self.link, link_password
                         )
                         if isinstance(self.link, tuple):
                             self.link, headers = self.link

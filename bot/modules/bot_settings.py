@@ -32,6 +32,7 @@ from .. import (
     sudo_users,
 )
 from ..helper.ext_utils.bot_utils import (
+    safe_eval,
     SetInterval,
     new_task,
 )
@@ -310,9 +311,9 @@ async def edit_variable(_, message, pre_message, key):
     elif value.isdigit():
         value = int(value)
     elif value.startswith("[") and value.endswith("]"):
-        value = eval(value)
+        value = safe_eval(value)
     elif value.startswith("{") and value.endswith("}"):
-        value = eval(value)
+        value = safe_eval(value)
     Config.set(key, value)
     await update_buttons(pre_message, "var")
     await delete_message(message)
@@ -380,7 +381,7 @@ async def edit_nzb(_, message, pre_message, key):
         value = int(value)
     elif value.startswith("[") and value.endswith("]"):
         try:
-            value = ",".join(eval(value))
+            value = ",".join(safe_eval(value))
         except Exception as e:
             LOGGER.error(e)
             await update_buttons(pre_message, "nzb")
@@ -399,7 +400,7 @@ async def edit_nzb_server(_, message, pre_message, key, index=0):
     if key == "newser":
         if value.startswith("{") and value.endswith("}"):
             try:
-                value = eval(value)
+                value = safe_eval(value)
             except:
                 await send_message(message, "Invalid dict format!")
                 await update_buttons(pre_message, "nzbserver")

@@ -310,7 +310,7 @@ Magnet/torrent inputs are also routed through TorBox when <code>-tb</code>
 is set: the bot uploads the magnet or replied <code>.torrent</code>,
 waits for TorBox to finish/cache it, then downloads each file from TorBox CDN links.
 
-Requires <code>TORBOX_API_KEY</code> in bot configuration."""
+Requires <code>TORBOX_API_KEY</code> in user settings (/usetting -> Downloaders) or bot configuration."""
 
 split_ext_suffix_arg = """<b>Split Ext Suffix</b>: -ses
 
@@ -366,10 +366,31 @@ GDL_HELP_DICT = {
     "FFmpeg-Cmds": ffmpeg_cmds,
 }
 
+dl_auth = """<b>Link Password / Direct Link Auth</b>: -ap -au
+
+<b>1. Password protected link</b>: -ap
+/cmd link -ap my password
+Works with: Mega (#P!), GoFile, MediaFire, 1fichier, Send.cm, EasyUpload.
+
+<b>2. Direct link login (HTTP Basic Auth)</b>: -au -ap
+/cmd link -au username -ap password
+
+<b>NOTE:</b>
+- -ap alone = link password. -ap with -au = login.
+- Spaces in the password are fine.
+- For password protected archives (zip/rar/7z) use -e password, not -ap."""
+
+PASSWORD_ERROR_MESSAGE = """
+<b>This link requires a password!</b>
+- Add <b>-ap</b> and write the password after it.
+
+<b>Example:</b> <code>/cmd link -ap my password</code>
+"""
+
 MIRROR_HELP_DICT = {
     "main": mirror,
     "New-Name": new_name,
-    "DL-Auth": "<b>Direct link authorization</b>: -au -ap\n\n/cmd link -au username -ap password",
+    "Password/Auth": dl_auth,
     "Headers": "<b>Direct link custom headers</b>: -h\n\n/cmd link -h key:value|key1:value1",
     "Extract/Zip": extract_zip,
     "Select-Files": "<b>Bittorrent/JDownloader/Sabnzbd File Selection</b>: -s\n\n/cmd link -s or by replying to file/link",
@@ -431,12 +452,6 @@ Filter Notes:
 Timeout: 60 sec.
 """
 
-PASSWORD_ERROR_MESSAGE = """
-<b>This link requires a password!</b>
-- Insert <b>::</b> after the link and write the password after the sign.
-
-<b>Example:</b> link::my password
-"""
 
 user_settings_text = {
     "LEECH_SPLIT_SIZE": f"Send Leech split size in bytes or use gb or mb. Example: 40000000 or 2.5gb or 1000mb. IS_PREMIUM_USER: {TgClient.IS_PREMIUM_USER}. Timeout: 60 sec",
@@ -451,6 +466,18 @@ user_settings_text = {
     "RCLONE_FLAGS": "key:value|key|key|key:value . Check here all <a href='https://rclone.org/flags/'>RcloneFlags</a>\nEx: --buffer-size:8M|--drive-starred-only",
     "GDRIVE_ID": "Send Gdrive ID. If you want to use your token.pickle edit using owner/user token from usetting or add mt: before the id. Example: mt:F435RGGRDXXXXXX . Timeout: 60 sec",
     "INDEX_URL": "Send Index URL. Timeout: 60 sec",
+    "BUZZHEAVIER_ACCOUNT_ID": "Send your Buzzheavier Account ID to upload to your own account. Timeout: 60 sec",
+    "BUZZHEAVIER_FOLDER_ID": "Send your Buzzheavier Folder ID used as default upload folder. Timeout: 60 sec",
+    "TLDV_TOKEN": "Send your tldv.io token (value of the tldvtoken cookie) to download your private meetings. Timeout: 60 sec",
+    "TORBOX_API_KEY": "Send your TorBox API key (torbox.app -> Settings -> API Key) to use your own account with -tb. Timeout: 60 sec",
+    "ALLDEBRID_API_KEY": "Send your AllDebrid API key (alldebrid.com -> Apikey manager) to use your own account with -ad. Timeout: 60 sec",
+    "CATBOX_USER_HASH": "Send your Catbox User Hash to upload to your own account. Timeout: 60 sec",
+    "PIXELDRAIN_API_KEY": "Send your Pixeldrain API Key to upload to your own account. Timeout: 60 sec",
+    "VIKINGFILE_USER_HASH": "Send your VikingFile User Hash to upload to your own account. Timeout: 60 sec",
+    "KRAKENFILES_API_KEY": "Send your KrakenFiles API Key to upload to your own account. Timeout: 60 sec",
+    "IMGUR_CLIENT_ID": "Send your Imgur Client ID to upload to your own account. Timeout: 60 sec",
+    "IMGCHEST_API_KEY": "Send your ImgChest API Key to upload to your own account. Timeout: 60 sec",
+    "IMGBB_API_KEY": "Send your ImgBB API Key to upload to your own account. Timeout: 60 sec",
     "UPLOAD_PATHS": "Send Dict of keys that have path values. Example: {'path 1': 'remote:rclonefolder', 'path 2': 'gdrive1 id', 'path 3': 'tg chat id', 'path 4': 'mt:remote:', 'path 5': b:@username} . Timeout: 60 sec",
     "EXCLUDED_EXTENSIONS": "Send excluded extensions separated by space without dot at beginning. Timeout: 60 sec",
     "INCLUDED_EXTENSIONS": "Send included extensions separated by space without dot at beginning. Timeout: 60 sec",

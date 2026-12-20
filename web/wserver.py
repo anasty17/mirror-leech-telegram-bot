@@ -250,6 +250,27 @@ async def homepage():
     )
 
 
+@app.get("/health")
+async def health():
+    """For uptime monitors / docker HEALTHCHECK: 200 when the download
+    clients answer, 503 otherwise."""
+    checks = {}
+    for name, probe in (
+        ("aria2", lambda: aria2.getVersion()),
+        ("qbittorrent", lambda: qbittorrent.app.version()),
+    ):
+        try:
+            await probe()
+            checks[name] = "ok"
+        except Exception as e:
+            checks[name] = f"error: {type(e).__name__}"
+    ok = all(v == "ok" for v in checks.values())
+    return JSONResponse(
+        {"status": "ok" if ok else "degraded", **checks},
+        status_code=200 if ok else 503,
+    )
+
+
 @app.exception_handler(Exception)
 async def page_not_found(_, exc):
     return HTMLResponse(

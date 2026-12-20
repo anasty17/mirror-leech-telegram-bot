@@ -421,6 +421,7 @@ see [Using Service Accounts](https://github.com/anasty17/mirror-leech-telegram-b
 - `TORRENT_TIMEOUT` (`Int`): Timeout of dead torrents downloading with qBittorrent and Aria2c in seconds.
 
 - `BASE_URL` (`Str`): Valid BASE URL where the bot is deployed to use torrent/nzb web files selection. Format of URL should be `http://myip`, where `myip` is the IP/Domain(public) of your bot or if you have chosen port other than `80` so write it in this format `http://myip:port` (`http` and not `https`).
+    - **Health check**: `BASE_URL/health` answers `200` when aria2 and qBittorrent respond and `503` when one of them is down, for uptime monitors or a docker `HEALTHCHECK`.
 
 - `BASE_URL_PORT` (`Int`): Which is the **BASE_URL** Port. Default is `80`.
 
@@ -457,9 +458,9 @@ see [Using Service Accounts](https://github.com/anasty17/mirror-leech-telegram-b
 
 **11. Watch Folder**
 
-- `WATCH_FOLDER`: Directory watched by the bot. Every file or folder dropped there is uploaded with the normal mirror/leech pipeline, no Telegram command needed. Entries are taken only after they stop changing, so a file still being copied is not picked up mid-transfer. Default is empty (feature disabled).
+- `WATCH_FOLDER`: Directory watched by the bot. Every file or folder dropped there is uploaded with the normal mirror/leech pipeline, no Telegram command needed. Entries are taken only after they stop changing, so a file still being copied is not picked up mid-transfer. Default is empty (feature disabled). Changing it in `/bsetting` needs a restart.
     - **Setup**: with docker, put `WATCH_FOLDER = "/app/watch"` in `config.py`; `docker-compose.yml` already mounts `./watch` there, so the host folder is `watch/` next to `config.py`. Outside docker use any writable absolute directory. Environment variables only apply when `config.py` is absent.
-    - **Behaviour**: the entry is moved out of the watch folder into the task directory, uploaded, then deleted with the task. Failed uploads are kept in `WATCH_FOLDER/_failed`.
+    - **Behaviour**: the entry is moved to `WATCH_FOLDER/_processing` and the task works on a hard link (or a copy when the download directory is on another disk). After a good upload the original is deleted; a failed or cancelled one is kept in `WATCH_FOLDER/_failed`. If even one file fails to upload, the original goes to `_failed` instead of being deleted. Anything still in `_processing` after a restart is put back and uploaded again; after 3 restarts in a row it is moved to `_failed`, in case that entry is what crashes the bot. Folders are picked up only when nothing inside them changed for `WATCH_FOLDER_SETTLE` seconds. Symlinks are ignored.
     - **Note**: only writable by the same user as the bot process (root inside docker).
 
 - `WATCH_FOLDER_INTERVAL` (`Int`): Seconds between two scans. Default is `30`.
@@ -750,6 +751,7 @@ For public meetings, no authentication token is required. For private meetings, 
 4. Expand **Cookies** in the sidebar and select `https://tldv.io` or `https://app.tldv.io`.
 5. Find the cookie named `tldvtoken` and copy its value.
 6. Use this token in the bot:
+   - **Per-user**: Set it in `/usetting` -> Downloaders -> TLDV Token. It is used instead of the global one.
    - **Globally**: Add the token to `TLDV_TOKEN` in `config.py`.
    - **Per-command**: Pass the token in the command's custom headers flag, for example:
      `/mirror https://tldv.io/app/meetings/MEETING_ID -h cookie: tldvtoken=YOUR_TOKEN`

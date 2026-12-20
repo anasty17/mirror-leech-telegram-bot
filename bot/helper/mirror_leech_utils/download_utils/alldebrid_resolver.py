@@ -20,6 +20,7 @@ still on AllDebrid's side.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import re
 import urllib.parse
 from typing import Any, Awaitable, Callable, Optional
@@ -30,6 +31,10 @@ from httpx import AsyncClient, HTTPError
 from bot import LOGGER
 from bot.core.config_manager import Config
 from bot.helper.ext_utils.exceptions import DirectDownloadLinkException
+from bot.helper.mirror_leech_utils.download_utils.debrid_utils import (
+    DebridRetryableError,
+    poll_until_ready,
+)
 
 _API_BASE = "https://api.alldebrid.com/v4.1"
 _API_BASE_V4 = "https://api.alldebrid.com/v4"
@@ -119,9 +124,7 @@ async def _call_api(
             response.raise_for_status()
             payload = response.json()
     except HTTPError as exc:
-        raise DirectDownloadLinkException(
-            f"ERROR: AllDebrid network error: {exc}"
-        ) from exc
+        raise DebridRetryableError(f"ERROR: AllDebrid network error: {exc}") from exc
     except ValueError as exc:
         raise DirectDownloadLinkException(
             f"ERROR: AllDebrid returned malformed JSON: {exc}"
@@ -146,11 +149,18 @@ async def _call_api(
     return inner
 
 
+# the task's own key (from user settings); the config key is the fallback.
+# A ContextVar keeps users apart: each task sees only the key it set.
+user_api_key: ContextVar[str] = ContextVar("alldebrid_user_api_key", default="")
+
+
 def _ensure_api_key() -> str:
-    if api_key := (Config.ALLDEBRID_API_KEY or "").strip():
+    if api_key := (user_api_key.get() or Config.ALLDEBRID_API_KEY or "").strip():
         return api_key
     else:
-        raise DirectDownloadLinkException("ERROR: ALLDEBRID_API_KEY is not configured")
+        raise DirectDownloadLinkException(
+            "ERROR: ALLDEBRID_API_KEY is not set in user settings or config"
+        )
 
 
 def _basename_from_url(link: str) -> str:
@@ -526,6 +536,78 @@ async def _resolve_unlocked_files(
     return [entry for entry in resolved if entry is not None]
 
 
+async def _wait_and_unlock(
+    magnet_id: int,
+    name: str,
+    size: int,
+    kind: str,
+    *,
+    is_cancelled,
+    progress_callback,
+    poll_interval: float,
+    no_seed_timeout: float,
+    max_duration: float,
+) -> dict[str, Any]:
+    """Wait until AllDebrid has the magnet, then unlock its files.
+    The magnet is deleted from the account if anything fails."""
+    def _status_error(status):
+        code = int(status.get("statusCode", 0) or 0)
+        if code in _MAGNET_ERROR_CODES:
+            label = _MAGNET_STATUS_LABELS.get(code, status.get("status", "unknown"))
+            return f"{label} (code {code})"
+        return ""
+
+    async def _torrent_progress(status):
+        if progress_callback is not None:
+            await progress_callback({"phase": "torrent", **status})
+
+    try:
+        await poll_until_ready(
+            lambda: get_magnet_status(magnet_id),
+            service="AllDebrid",
+            is_ready=lambda st: int(st.get("statusCode", 0) or 0)
+            == _MAGNET_STATUS_READY,
+            error_of=_status_error,
+            is_stalled=lambda st: not int(st.get("seeders", 0) or 0),
+            is_cancelled=is_cancelled,
+            progress_callback=_torrent_progress,
+            poll_interval=poll_interval,
+            stall_wait=no_seed_timeout,
+            max_wait=max_duration,
+        )
+
+        raw_files = await get_magnet_files(magnet_id)
+        if not raw_files:
+            raise DirectDownloadLinkException(
+                f"ERROR: AllDebrid returned no files for the {kind}"
+            )
+
+        resolved = await _resolve_unlocked_files(
+            raw_files, progress_callback=progress_callback
+        )
+        if not resolved:
+            raise DirectDownloadLinkException(
+                f"ERROR: AllDebrid could not unlock any of the {kind} files"
+            )
+
+        total_size = sum(item.get("size", 0) for item in resolved) or size
+
+        return {
+            "magnet_id": magnet_id,
+            "title": name,
+            "total_size": total_size,
+            "contents": resolved,
+        }
+
+    except:
+        # Best-effort cleanup; do NOT shadow the original exception.
+        try:
+            await delete_magnet(magnet_id)
+        except:
+            pass
+        raise
+
+
 async def alldebrid_resolve_magnet(
     magnet: str,
     *,
@@ -557,85 +639,17 @@ async def alldebrid_resolve_magnet(
 
     name = entry.get("name") or _basename_from_url(magnet) or "torrent"
 
-    try:
-        no_seed_since = 0.0
-        loop = asyncio.get_event_loop()
-        start_time = loop.time()
-
-        while True:
-            if is_cancelled is not None and is_cancelled():
-                raise DirectDownloadLinkException(
-                    "ERROR: AllDebrid magnet cancelled by user"
-                )
-
-            status = await get_magnet_status(magnet_id)
-            status_code = int(status.get("statusCode", 0) or 0)
-            seeders = int(status.get("seeders", 0) or 0)
-
-            if progress_callback is not None:
-                await progress_callback({"phase": "torrent", **status})
-
-            if status_code == _MAGNET_STATUS_READY:
-                break
-
-            if status_code in _MAGNET_ERROR_CODES:
-                label = _MAGNET_STATUS_LABELS.get(
-                    status_code, status.get("status", "unknown")
-                )
-                raise DirectDownloadLinkException(
-                    f"ERROR: AllDebrid - {label} (code {status_code})"
-                )
-
-            now = loop.time()
-            if seeders == 0:
-                if no_seed_since == 0.0:
-                    no_seed_since = now
-                elif now - no_seed_since >= no_seed_timeout:
-                    raise DirectDownloadLinkException(
-                        f"ERROR: AllDebrid no-seed timeout after {int(no_seed_timeout)}s"
-                    )
-            else:
-                no_seed_since = 0.0
-
-            if now - start_time >= max_duration:
-                raise DirectDownloadLinkException(
-                    f"ERROR: AllDebrid magnet exceeded {int(max_duration)}s"
-                )
-
-            await asyncio.sleep(poll_interval)
-
-        raw_files = await get_magnet_files(magnet_id)
-        if not raw_files:
-            raise DirectDownloadLinkException(
-                "ERROR: AllDebrid returned no files for the magnet"
-            )
-
-        resolved = await _resolve_unlocked_files(
-            raw_files, progress_callback=progress_callback
-        )
-        if not resolved:
-            raise DirectDownloadLinkException(
-                "ERROR: AllDebrid could not unlock any of the magnet files"
-            )
-
-        total_size = sum(item.get("size", 0) for item in resolved) or int(
-            entry.get("size") or 0
-        )
-
-        return {
-            "magnet_id": magnet_id,
-            "title": name,
-            "total_size": total_size,
-            "contents": resolved,
-        }
-
-    except:
-        # Best-effort cleanup; do NOT shadow the original exception.
-        try:
-            await delete_magnet(magnet_id)
-        except:
-            pass
-        raise
+    return await _wait_and_unlock(
+        magnet_id,
+        name,
+        int(entry.get("size") or 0),
+        "magnet",
+        is_cancelled=is_cancelled,
+        progress_callback=progress_callback,
+        poll_interval=poll_interval,
+        no_seed_timeout=no_seed_timeout,
+        max_duration=max_duration,
+    )
 
 
 async def alldebrid_resolve_torrent(
@@ -662,76 +676,14 @@ async def alldebrid_resolve_torrent(
     no_seed_timeout = float(kwargs.get("no_seed_timeout", _MAGNET_NO_SEED_TIMEOUT_S))
     max_duration = float(kwargs.get("max_duration", _MAGNET_MAX_DURATION_S))
 
-    try:
-        no_seed_since = 0.0
-        loop = asyncio.get_event_loop()
-        start_time = loop.time()
-        while True:
-            if is_cancelled is not None and is_cancelled():
-                raise DirectDownloadLinkException(
-                    "ERROR: AllDebrid magnet cancelled by user"
-                )
-
-            status = await get_magnet_status(magnet_id)
-            status_code = int(status.get("statusCode", 0) or 0)
-            seeders = int(status.get("seeders", 0) or 0)
-
-            if progress_callback is not None:
-                await progress_callback({"phase": "torrent", **status})
-
-            if status_code == _MAGNET_STATUS_READY:
-                break
-
-            if status_code in _MAGNET_ERROR_CODES:
-                label = _MAGNET_STATUS_LABELS.get(
-                    status_code, status.get("status", "unknown")
-                )
-                raise DirectDownloadLinkException(
-                    f"ERROR: AllDebrid - {label} (code {status_code})"
-                )
-
-            now = loop.time()
-            if seeders == 0:
-                if no_seed_since == 0.0:
-                    no_seed_since = now
-                elif now - no_seed_since >= no_seed_timeout:
-                    raise DirectDownloadLinkException(
-                        f"ERROR: AllDebrid no-seed timeout after {int(no_seed_timeout)}s"
-                    )
-            else:
-                no_seed_since = 0.0
-
-            if now - start_time >= max_duration:
-                raise DirectDownloadLinkException(
-                    f"ERROR: AllDebrid magnet exceeded {int(max_duration)}s"
-                )
-
-            await asyncio.sleep(poll_interval)
-
-        raw_files = await get_magnet_files(magnet_id)
-        if not raw_files:
-            raise DirectDownloadLinkException(
-                "ERROR: AllDebrid returned no files for the torrent"
-            )
-        resolved = await _resolve_unlocked_files(
-            raw_files, progress_callback=progress_callback
-        )
-        if not resolved:
-            raise DirectDownloadLinkException(
-                "ERROR: AllDebrid could not unlock any of the torrent files"
-            )
-        total_size = sum(item.get("size", 0) for item in resolved) or int(
-            entry.get("size") or 0
-        )
-        return {
-            "magnet_id": magnet_id,
-            "title": name,
-            "total_size": total_size,
-            "contents": resolved,
-        }
-    except:
-        try:
-            await delete_magnet(magnet_id)
-        except:
-            pass
-        raise
+    return await _wait_and_unlock(
+        magnet_id,
+        name,
+        int(entry.get("size") or 0),
+        "torrent",
+        is_cancelled=is_cancelled,
+        progress_callback=progress_callback,
+        poll_interval=poll_interval,
+        no_seed_timeout=no_seed_timeout,
+        max_duration=max_duration,
+    )

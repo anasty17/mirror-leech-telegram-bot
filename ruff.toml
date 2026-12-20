@@ -1,0 +1,15 @@
+# Bug-finding checks only, no formatting rules.
+# Run: ruff check .
+target-version = "py313"
+extend-exclude = ["qBittorrent", "sabnzbd", "tests"]
+
+[lint]
+select = [
+    "F821",  # undefined name
+    "F811",  # redefined while unused
+    "F841",  # local variable assigned but never used
+    "F401",  # unused import
+]
+
+[lint.per-file-ignores]
+"**/__init__.py" = ["F401"]  # packages re-export their public names

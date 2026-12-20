@@ -14,7 +14,7 @@ from tenacity import (
 
 from .... import intervals
 from ....core.config_manager import Config
-from ...ext_utils.bot_utils import async_to_sync, SetInterval
+from ...ext_utils.bot_utils import async_to_sync
 from ...ext_utils.files_utils import get_mime_type
 from ...mirror_leech_utils.gdrive_utils.helper import GoogleDriveHelper
 

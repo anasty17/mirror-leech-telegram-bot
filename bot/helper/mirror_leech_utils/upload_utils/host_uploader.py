@@ -1,7 +1,6 @@
-from asyncio import CancelledError
+from asyncio import sleep
 from base64 import b64encode
 from html import escape
-from logging import getLogger
 from mimetypes import guess_type
 from os import path as ospath, walk
 from time import time
@@ -12,13 +11,13 @@ from aiofiles import open as aiopen
 from aiofiles.os import path as aiopath
 from httpx import AsyncByteStream, AsyncClient, HTTPError, Limits, Timeout
 
+from .... import LOGGER
 from ....core.config_manager import Config
 from ...ext_utils.bot_utils import sync_to_async
 from ...telegram_helper.message_utils import send_message
 
-LOGGER = getLogger(__name__)
-
 _UPLOAD_CHUNK = 1024 * 1024
+_MAX_ATTEMPTS = 3
 _HTTP_TIMEOUT = Timeout(connect=30.0, read=600.0, write=600.0, pool=30.0)
 
 IMAGE_HOSTS = {"ibb"}
@@ -32,6 +31,20 @@ IMAGE_EXTS = {
     ".tif",
     ".tiff",
 }
+
+
+class UploadCancelled(Exception):
+    pass
+
+
+class RetryableError(RuntimeError):
+    """Server-side failure (5xx/429) worth trying again."""
+
+
+def _http_error(host, what, response):
+    status = response.status_code
+    cls = RetryableError if status >= 500 or status == 429 else RuntimeError
+    return cls(f"{host} {what} failed [{status}]: {response.text[:500]}")
 
 
 class MultipartFileStream(AsyncByteStream):
@@ -72,7 +85,7 @@ class MultipartFileStream(AsyncByteStream):
         async with aiopen(self._file_path, "rb") as fh:
             while True:
                 if self._uploader._listener.is_cancelled:
-                    raise CancelledError()
+                    raise UploadCancelled()
                 chunk = await fh.read(_UPLOAD_CHUNK)
                 if not chunk:
                     break
@@ -90,7 +103,7 @@ class RawFileStream(AsyncByteStream):
         async with aiopen(self._file_path, "rb") as fh:
             while True:
                 if self._uploader._listener.is_cancelled:
-                    raise CancelledError()
+                    raise UploadCancelled()
                 chunk = await fh.read(_UPLOAD_CHUNK)
                 if not chunk:
                     break
@@ -109,6 +122,11 @@ class HostUploader:
         self._is_folder = False
         self._root_name = ospath.basename(ospath.normpath(path))
 
+    def _cfg(self, key, default=""):
+        """The user's own key (user settings) first, then the owner's."""
+        user_value = self._listener.user_dict.get(key) or ""
+        return (str(user_value) or getattr(Config, key, "") or default).strip()
+
     @property
     def host_name(self):
         return self._host
@@ -121,7 +139,7 @@ class HostUploader:
     def speed(self):
         try:
             return self._processed_bytes / (time() - self._start_time)
-        except Exception:
+        except:
             return 0
 
     async def _post_multipart(
@@ -153,10 +171,7 @@ class HostUploader:
 
         response = await client.post(url, content=stream, headers=req_headers)
         if response.status_code >= 400:
-            raise RuntimeError(
-                f"{self._host} upload failed [{response.status_code}]: "
-                f"{response.text[:500]}"
-            )
+            raise _http_error(self._host, "upload", response)
         if not json_response:
             text = response.text.strip()
             if not text:
@@ -176,8 +191,7 @@ class HostUploader:
             raise RuntimeError("Catbox limit is 200 MB per file")
         fields = {
             "reqtype": "fileupload",
-            "userhash": (getattr(Config, "CATBOX_USER_HASH", "") or "").strip()
-            or None,
+            "userhash": self._cfg("CATBOX_USER_HASH") or None,
         }
         link = await self._post_multipart(
             client,
@@ -203,7 +217,7 @@ class HostUploader:
             return None
         fields = {
             "reqtype": "createalbum",
-            "userhash": (getattr(Config, "CATBOX_USER_HASH", "") or "").strip(),
+            "userhash": self._cfg("CATBOX_USER_HASH"),
             "title": self._root_name,
             "desc": "Uploaded by Mirror Leech Telegram Bot",
             "files": " ".join(filenames),
@@ -219,7 +233,9 @@ class HostUploader:
         return text
 
     async def _upload_litterbox(self, client, file_path):
-        expiry = (getattr(Config, "LITTERBOX_TIME", "") or "1h").strip()
+        if await aiopath.getsize(file_path) > 1024 * 1024 * 1024:
+            raise RuntimeError("Litterbox limit is 1 GB per file")
+        expiry = self._cfg("LITTERBOX_TIME", "1h")
         if expiry not in {"1h", "12h", "24h", "72h"}:
             expiry = "1h"
         fields = {"reqtype": "fileupload", "time": expiry}
@@ -236,7 +252,7 @@ class HostUploader:
         return link
 
     def _pixeldrain_auth(self):
-        api_key = (getattr(Config, "PIXELDRAIN_API_KEY", "") or "").strip()
+        api_key = self._cfg("PIXELDRAIN_API_KEY")
         if not api_key:
             raise RuntimeError("PIXELDRAIN_API_KEY is required")
         credentials = b64encode(f":{api_key}".encode()).decode()
@@ -256,10 +272,7 @@ class HostUploader:
             headers=headers,
         )
         if response.status_code not in {200, 201}:
-            raise RuntimeError(
-                f"PixelDrain upload failed [{response.status_code}]: "
-                f"{response.text[:500]}"
-            )
+            raise _http_error("PixelDrain", "upload", response)
         try:
             payload = response.json()
         except ValueError as exc:
@@ -319,9 +332,7 @@ class HostUploader:
     async def _upload_vikingfile(self, client, file_path):
         server_resp = await client.get("https://vikingfile.com/api/get-server")
         if server_resp.status_code >= 400:
-            raise RuntimeError(
-                f"VikingFile server lookup failed: {server_resp.text[:500]}"
-            )
+            raise _http_error("VikingFile", "server lookup", server_resp)
         try:
             server = server_resp.json().get("server")
         except ValueError as exc:
@@ -331,7 +342,7 @@ class HostUploader:
         if not server:
             raise RuntimeError("VikingFile response missing server")
         fields = {
-            "user": (getattr(Config, "VIKINGFILE_USER_HASH", "") or "").strip(),
+            "user": self._cfg("VIKINGFILE_USER_HASH"),
             "path": self._viking_remote_path(file_path),
         }
         payload = await self._post_multipart(client, server, file_path, fields, "file")
@@ -341,7 +352,7 @@ class HostUploader:
         return link
 
     async def _upload_krakenfiles(self, client, file_path):
-        api_key = (getattr(Config, "KRAKENFILES_API_KEY", "") or "").strip()
+        api_key = self._cfg("KRAKENFILES_API_KEY")
         file_size = await aiopath.getsize(file_path)
         if api_key:
             if file_size > 2_097_152_000:
@@ -364,10 +375,7 @@ class HostUploader:
             },
         )
         if server_response.status_code >= 400:
-            raise RuntimeError(
-                f"KrakenFiles server lookup failed [{server_response.status_code}]: "
-                f"{server_response.text[:500]}"
-            )
+            raise _http_error("KrakenFiles", "server lookup", server_response)
         try:
             server_payload = server_response.json()
         except ValueError as exc:
@@ -403,7 +411,7 @@ class HostUploader:
         return link
 
     async def _upload_imgur(self, client, file_path):
-        client_id = (getattr(Config, "IMGUR_CLIENT_ID", "") or "").strip()
+        client_id = self._cfg("IMGUR_CLIENT_ID")
         if not client_id:
             raise RuntimeError("IMGUR_CLIENT_ID is required")
         payload = await self._post_multipart(
@@ -426,7 +434,7 @@ class HostUploader:
         return link
 
     async def _create_imgur_album(self, client, links):
-        client_id = (getattr(Config, "IMGUR_CLIENT_ID", "") or "").strip()
+        client_id = self._cfg("IMGUR_CLIENT_ID")
         deletehashes = [
             self._upload_meta.get(link, {}).get("deletehash")
             for link in links
@@ -466,7 +474,7 @@ class HostUploader:
         return f"https://imgur.com/a/{album_id}"
 
     async def _upload_imgchest(self, client, file_path, post_id=None):
-        token = (getattr(Config, "IMGCHEST_API_KEY", "") or "").strip()
+        token = self._cfg("IMGCHEST_API_KEY")
         if not token:
             raise RuntimeError("IMGCHEST_API_KEY is required")
         if post_id:
@@ -508,7 +516,7 @@ class HostUploader:
         )
 
     async def _upload_imgbb(self, client, file_path):
-        api_key = (getattr(Config, "IMGBB_API_KEY", "") or "").strip()
+        api_key = self._cfg("IMGBB_API_KEY")
         if not api_key:
             raise RuntimeError("IMGBB_API_KEY is required")
         size = await aiopath.getsize(file_path)
@@ -516,9 +524,9 @@ class HostUploader:
             raise RuntimeError("ImgBB limit is 32 MB per image")
         payload = await self._post_multipart(
             client,
-            f"https://api.imgbb.com/1/upload?key={api_key}",
+            "https://api.imgbb.com/1/upload",
             file_path,
-            {},
+            {"key": api_key},
             "image",
             json_response=True,
         )
@@ -530,7 +538,7 @@ class HostUploader:
 
     async def _upload_one(self, client, file_path):
         if self._listener.is_cancelled:
-            raise CancelledError()
+            raise UploadCancelled()
 
         ext = ospath.splitext(file_path)[1].lower()
         if self._host in IMAGE_HOSTS and ext not in IMAGE_EXTS:
@@ -555,6 +563,39 @@ class HostUploader:
             return await self._upload_krakenfiles(client, file_path)
 
         raise RuntimeError(f"Unknown upload host: {self._host}")
+
+    async def _upload_file(self, client, file_path, imgchest_post_id):
+        """Upload one file; returns (link, imgchest_post_id, imgchest_post_link)."""
+        if self._host != "ic":
+            return await self._upload_one(client, file_path), None, None
+        ext = ospath.splitext(file_path)[1].lower()
+        if ext not in IMAGE_EXTS:
+            raise RuntimeError(
+                f"ic only supports image uploads; skipped: {ospath.basename(file_path)}"
+            )
+        post_id, post_link, link = await self._upload_imgchest(
+            client, file_path, imgchest_post_id
+        )
+        return link, post_id, post_link
+
+    async def _upload_with_retry(self, client, file_path, imgchest_post_id):
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            start_bytes = self._processed_bytes
+            try:
+                return await self._upload_file(client, file_path, imgchest_post_id)
+            except (HTTPError, RetryableError) as exc:
+                # don't count bytes of the failed attempt in progress
+                self._processed_bytes = start_bytes
+                if attempt == _MAX_ATTEMPTS or self._listener.is_cancelled:
+                    raise
+                LOGGER.warning(
+                    f"{self._host} upload attempt {attempt} failed, retrying: "
+                    f"{exc} - File Path: {file_path}"
+                )
+                await sleep(5 * attempt)
+            except RuntimeError:
+                self._processed_bytes = start_bytes
+                raise
 
     async def _collect_files(self):
         files = []
@@ -602,6 +643,20 @@ class HostUploader:
         if chunk != header:
             await send_message(self._listener.message, chunk)
 
+    async def _send_failed_files(self, errors, failed, total_files):
+        header = (
+            f"<b>{escape(self._root_name)}</b>: {failed} of {total_files} "
+            f"file(s) failed to upload to {self._host}\n\n"
+        )
+        chunk = header
+        for error in errors:
+            line = f"• <code>{escape(error[:300])}</code>\n"
+            if len((chunk + line).encode()) > 3900:
+                await send_message(self._listener.message, chunk)
+                chunk = header
+            chunk += line
+        await send_message(self._listener.message, chunk)
+
     async def upload(self):
         files, subfolders = await self._collect_files()
         if not files:
@@ -627,24 +682,15 @@ class HostUploader:
                 for file_path in files:
                     try:
                         LOGGER.info(f"Uploading to {self._host}: {file_path}")
-                        if self._host == "ic":
-                            ext = ospath.splitext(file_path)[1].lower()
-                            if ext not in IMAGE_EXTS:
-                                raise RuntimeError(
-                                    "ic only supports image uploads; skipped: "
-                                    f"{ospath.basename(file_path)}"
-                                )
-                            (
-                                imgchest_post_id,
-                                imgchest_post_link,
-                                link,
-                            ) = await self._upload_imgchest(
-                                client, file_path, imgchest_post_id
-                            )
-                            if self._is_folder and uploaded_links:
-                                collection_link = imgchest_post_link
-                        else:
-                            link = await self._upload_one(client, file_path)
+                        (
+                            link,
+                            imgchest_post_id,
+                            imgchest_post_link,
+                        ) = await self._upload_with_retry(
+                            client, file_path, imgchest_post_id
+                        )
+                        if self._host == "ic" and self._is_folder and uploaded_links:
+                            collection_link = imgchest_post_link
                     except (HTTPError, RuntimeError) as exc:
                         LOGGER.error(
                             f"{self._host} Upload Error: {exc} - File Path: {file_path}"
@@ -652,7 +698,7 @@ class HostUploader:
                         errors.append(f"{ospath.basename(file_path)}: {exc}")
                         corrupted += 1
                         continue
-                    except CancelledError:
+                    except UploadCancelled:
                         return
 
                     if self._listener.is_cancelled:
@@ -689,6 +735,11 @@ class HostUploader:
 
         if self._listener.is_cancelled:
             return
+
+        if errors:
+            await self._send_failed_files(errors, corrupted, total_files)
+        # read by callers that must know about partial uploads (watch folder)
+        self._listener.failed_files = corrupted
 
         if self._is_folder and successful > 1 and not collection_link:
             await self._send_file_links(files_dict)

@@ -1,8 +1,5 @@
-
-
 from asyncio import (
     CancelledError,
-    Lock,
     create_task,
     gather,
     sleep,
@@ -20,9 +17,10 @@ from .... import LOGGER, task_dict, task_dict_lock
 from ...ext_utils.task_manager import check_running_tasks, stop_duplicate_check
 from ...mirror_leech_utils.status_utils.mega_status import MegaStatus
 from ...mirror_leech_utils.status_utils.queue_status import QueueStatus
-from ...telegram_helper.message_utils import send_status_message
+from ...telegram_helper.message_utils import send_message, send_status_message
 from .mega_client import (
     MegaApiError,
+    MegaQuotaError,
     counter_at,
     ctr_stream,
     file_cdn,
@@ -47,14 +45,13 @@ class _CdnExpired(Exception):
     pass
 
 class _CdnForbidden(Exception):
-    pass
+    """Stops the whole task: retrying or moving on won't help."""
 
 class MegaDownloader:
     def __init__(self, listener):
         self._listener = listener
         self._gid = token_urlsafe(10)
         self._processed = 0
-        self._lock = Lock()
         self._speed: float = 0
         self._last_time = 0.0
         self._last_bytes = 0
@@ -72,12 +69,6 @@ class MegaDownloader:
             self._last_bytes = self._processed
         return int(self._speed)
 
-    def _connections(self):
-        return max(1, CONNECTIONS)
-
-    def _max_restarts(self):
-        return max(1, MAX_RESTARTS)
-
     async def _segment(self, client, cdn_url, path, aes_key, nonce, start, end, done):
         at = start + done[0]
         if at > end:
@@ -86,11 +77,14 @@ class MegaDownloader:
         aligned = (at // BLOCK) * BLOCK
         skip = at - aligned
 
-        async with client.stream(
-            "GET", cdn_url, headers={"Range": f"bytes={aligned}-{end}"}
-        ) as resp:
+        # Mega's CDN takes the byte range as a /start-end URL suffix
+        async with client.stream("GET", f"{cdn_url}/{aligned}-{end}") as resp:
             if resp.status_code in EXPIRED_STATUSES:
                 raise _CdnExpired(f"CDN answered HTTP {resp.status_code}")
+            if resp.status_code == 509:
+                raise _CdnForbidden(
+                    "Mega transfer quota exceeded, try again later"
+                )
             if resp.status_code == 403:
                 raise _CdnForbidden("CDN answered HTTP 403")
             if resp.status_code not in (200, 206):
@@ -113,8 +107,7 @@ class MegaDownloader:
 
                     await f.write(plain)
                     done[0] += len(plain)
-                    async with self._lock:
-                        self._processed += len(plain)
+                    self._processed += len(plain)
 
         if not self._listener.is_cancelled and done[0] < end - start + 1:
             raise ConnectionError(
@@ -134,7 +127,7 @@ class MegaDownloader:
     def _spans(self, size):
         if size <= 0:
             return [(0, 0)]
-        want = self._connections()
+        want = max(1, CONNECTIONS)
         if size < MIN_SPLIT or want == 1:
             return [(0, size - 1)]
 
@@ -172,7 +165,7 @@ class MegaDownloader:
         progress = None
         sized_for = None
         restarts = 0
-        max_restarts = self._max_restarts()
+        max_restarts = max(1, MAX_RESTARTS)
 
         while True:
             if self._listener.is_cancelled:
@@ -197,6 +190,9 @@ class MegaDownloader:
                         pass
                     return True
                 if progress is None or size != sized_for:
+                    if progress:
+                        # starting over: forget what this file had counted
+                        self._processed -= sum(d[0] for d in progress)
                     async with aiopen(dest, "wb") as f:
                         await f.truncate(size)
                     progress = [[0] for _ in self._spans(size)]
@@ -239,7 +235,7 @@ class MegaDownloader:
                 )
                 await sleep(3)
 
-            except _CdnForbidden:
+            except (_CdnForbidden, MegaQuotaError):
                 raise
 
             except (
@@ -271,7 +267,7 @@ class MegaDownloader:
         handle = link["handle"]
         key = link["key"]
 
-        connections = self._connections()
+        connections = max(1, CONNECTIONS)
         limits = httpx.Limits(max_connections=max(4, connections + 2))
         timeout = httpx.Timeout(None, connect=60, read=120)
 
@@ -293,7 +289,7 @@ class MegaDownloader:
                     files = listing["files"]
                     title = listing["name"]
                     folder_handle = handle
-            except (MegaApiError, ValueError, ConnectionError) as e:
+            except (MegaApiError, ValueError, ConnectionError, httpx.HTTPError) as e:
                 await self._listener.on_download_error(f"Mega: {e}")
                 return
 
@@ -306,9 +302,11 @@ class MegaDownloader:
             self._listener.size = sum(item.get("size", 0) for item in files)
             if not self._listener.name:
                 self._listener.name = title
-            if self._listener.name.lower().endswith(".m4v"):
-                self._listener.name = f"{self._listener.name[:-4]}.mp4"
-            single = len(files) == 1 and not files[0].get("path")
+            # only a file link (or a /file/X link inside a folder) is saved
+            # as a bare file; a folder keeps its folder even with one file
+            single = len(files) == 1 and (
+                kind == "file" or link.get("target_kind") == "file"
+            )
             msg, button = await stop_duplicate_check(self._listener)
             if msg:
                 await self._listener.on_download_error(msg, button)
@@ -356,15 +354,13 @@ class MegaDownloader:
                 name = self._listener.name
             else:
                 name = item["name"]
-                if name.lower().endswith(".m4v"):
-                    name = f"{name[:-4]}.mp4"
             dest = self._dest(base, item.get("path", ""), name)
 
             try:
                 await self._download_file(client, item, folder_handle, dest)
             except CancelledError:
                 raise
-            except _CdnForbidden as e:
+            except (_CdnForbidden, MegaQuotaError) as e:
                 LOGGER.error(f"Mega: {item['name']} failed: {e}; aborting the task")
                 if await aiopath.exists(dest):
                     await remove(dest)
@@ -391,6 +387,13 @@ class MegaDownloader:
         if failed:
             LOGGER.info(f"Mega: {len(failed)} of {len(files)} file(s) failed")
             self._listener.size = self._processed
+            shown = "\n".join(f"• {f}" for f in failed[:20])
+            more = f"\n...and {len(failed) - 20} more" if len(failed) > 20 else ""
+            await send_message(
+                self._listener.message,
+                f"Mega: {len(failed)} of {len(files)} file(s) failed and will be "
+                f"missing from the upload:\n{shown}{more}",
+            )
 
         await self._listener.on_download_complete()
 

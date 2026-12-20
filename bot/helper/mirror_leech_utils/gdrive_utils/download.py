@@ -14,7 +14,6 @@ from tenacity import (
 )
 
 from ...ext_utils.bot_utils import async_to_sync
-from ...ext_utils.bot_utils import SetInterval
 from ...mirror_leech_utils.gdrive_utils.helper import GoogleDriveHelper
 
 LOGGER = getLogger(__name__)

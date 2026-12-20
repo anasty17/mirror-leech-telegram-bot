@@ -11,8 +11,7 @@ from httpx import AsyncClient
 from .... import LOGGER, task_dict, task_dict_lock
 from ....core.config_manager import Config
 from ...ext_utils.bot_utils import cmd_exec
-from ...ext_utils.task_manager import check_running_tasks, stop_duplicate_check
-from ...ext_utils.status_utils import MirrorStatus
+from ...ext_utils.task_manager import check_running_tasks
 from ...mirror_leech_utils.status_utils.queue_status import QueueStatus
 from ...mirror_leech_utils.status_utils.tldv_status import TldvStatus
 from ...telegram_helper.message_utils import send_status_message
@@ -59,7 +58,7 @@ def get_tldv_token(listener, headers=None):
                 if match:
                     return match.group(1).strip()
 
-    return Config.TLDV_TOKEN
+    return listener.user_dict.get("TLDV_TOKEN") or Config.TLDV_TOKEN
 
 
 class TldvDownloader:
@@ -95,6 +94,7 @@ class TldvDownloader:
 
         # Retry up to 3 times
         for attempt in range(3):
+            start_bytes = self.processed_bytes
             try:
                 async with client.stream(
                     "GET", url, headers=headers, timeout=30.0
@@ -120,6 +120,8 @@ class TldvDownloader:
                     self.listener.size = self.estimated_total_size
                     return
             except Exception as e:
+                # don't count bytes of the failed attempt in progress
+                self.processed_bytes = start_bytes
                 if attempt == 2:
                     raise Exception(
                         f"Failed to download segment {index} after 3 attempts: {e}"
@@ -143,14 +145,14 @@ class TldvDownloader:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
 
-        async with AsyncClient(verify=False, follow_redirects=True) as client:
+        async with AsyncClient(follow_redirects=True) as client:
             # 1. Fetch metadata
             meta_url = f"https://gw.tldv.io/v1/meetings/{self.meeting_id}/watch-page?noTranscript=true"
             try:
                 resp = await client.get(meta_url, headers=headers, timeout=20.0)
                 if resp.status_code in [401, 403]:
                     await self.listener.on_download_error(
-                        "Authentication required. Set TLDV_TOKEN config or pass valid cookies."
+                        "Authentication required. Set TLDV_TOKEN in user settings or config, or pass valid cookies."
                     )
                     return
                 elif resp.status_code != 200:
@@ -176,9 +178,12 @@ class TldvDownloader:
                 if date_match:
                     date_str = date_match.group(1) + "_"
 
-            safe_name = re.sub(r'[\\/*?:"<>|]', "", meeting_name).replace(
+            safe_name = re.sub(r'[\\/*?:"<>|\r\n\t]', "", meeting_name).replace(
                 " ", "_"
-            )
+            ).strip("._") or f"tldv_{self.meeting_id}"
+            # keep the filename under the 255-byte limit
+            while len(f"{date_str}{safe_name}.mp4".encode()) > 250:
+                safe_name = safe_name[:-1]
             self.name = f"{date_str}{safe_name}.mp4"
             self.listener.name = self.name
 
@@ -245,10 +250,17 @@ class TldvDownloader:
                 async with sem:
                     await self._download_segment(client, url, idx, temp_dir)
 
-            tasks = [worker(url, i) for i, url in enumerate(segment_urls)]
+            tasks = [
+                asyncio.create_task(worker(url, i))
+                for i, url in enumerate(segment_urls)
+            ]
             try:
                 await asyncio.gather(*tasks)
             except Exception as e:
+                # stop the remaining segments before removing their folder
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
                 if not self.listener.is_cancelled:
                     await self.listener.on_download_error(
                         f"Error downloading segments: {e}"
@@ -282,6 +294,10 @@ class TldvDownloader:
 
             await rmtree(temp_dir, ignore_errors=True)
 
+            if self.listener.is_cancelled:
+                await aioremove(output_ts)
+                return
+
             # 6. Remux output.ts into output.mp4
             final_mp4 = os.path.join(self._path, self.name)
             cmd = [
@@ -300,9 +316,14 @@ class TldvDownloader:
             if os.path.exists(output_ts):
                 await aioremove(output_ts)
 
+            if self.listener.is_cancelled:
+                if os.path.exists(final_mp4):
+                    await aioremove(final_mp4)
+                return
+
             if code != 0:
                 await self.listener.on_download_error(
-                    f"Remuxing failed with code {code}. Stderr: {res_err}"
+                    f"Remuxing failed with code {code}. Stderr: {res_err[-1000:]}"
                 )
                 return
 
