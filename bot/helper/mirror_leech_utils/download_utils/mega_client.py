@@ -19,7 +19,7 @@ from ...ext_utils.exceptions import DirectDownloadLinkException
 
 BLOCK = 16
 
-API_URL = "https://g.api.mega.nz/cs"
+API_URL = "https://g.api.mega.co.nz/cs"
 
 _API_ATTEMPTS = 5
 
