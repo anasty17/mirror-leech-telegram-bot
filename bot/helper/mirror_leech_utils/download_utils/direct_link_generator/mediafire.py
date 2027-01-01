@@ -1,13 +1,13 @@
 from base64 import b64decode
-from cloudscraper import create_scraper
+from curl_cffi import requests as cffi_requests
 from lxml.etree import HTML
 from os import path as ospath
 from re import findall
-from requests.adapters import HTTPAdapter
 from urllib.parse import urlparse
-from urllib3.util.retry import Retry
 from ....ext_utils.exceptions import DirectDownloadLinkException
 from ....ext_utils.help_messages import PASSWORD_ERROR_MESSAGE
+
+_SESSION_KWARGS = {"impersonate": "chrome136", "timeout": 30}
 
 
 def mediafire(url, session=None, password=""):
@@ -28,7 +28,7 @@ def mediafire(url, session=None, password=""):
             raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}") from e
 
     if session is None:
-        session = create_scraper()
+        session = cffi_requests.Session(**_SESSION_KWARGS)
         parsed_url = urlparse(url)
         url = f"{parsed_url.scheme}://{parsed_url.netloc}{parsed_url.path}"
     try:
@@ -78,17 +78,7 @@ def mediafireFolder(url, password=""):
         folderkey = folderkey[0]
     details = {"contents": [], "title": "", "total_size": 0, "header": ""}
 
-    session = create_scraper()
-    adapter = HTTPAdapter(
-        max_retries=Retry(total=10, read=10, connect=10, backoff_factor=0.3)
-    )
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
-    session = create_scraper(
-        browser={"browser": "firefox", "platform": "windows", "mobile": False},
-        delay=10,
-        sess=session,
-    )
+    session = cffi_requests.Session(**_SESSION_KWARGS)
     folder_infos = []
 
     def __get_info(folderkey):
@@ -125,7 +115,7 @@ def mediafireFolder(url, password=""):
     details["title"] = folder_infos[0]["name"]
 
     def __scraper(url):
-        session = create_scraper()
+        session = cffi_requests.Session(**_SESSION_KWARGS)
         parsed_url = urlparse(url)
         url = f"{parsed_url.scheme}://{parsed_url.netloc}{parsed_url.path}"
 
