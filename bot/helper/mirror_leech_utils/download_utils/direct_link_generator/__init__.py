@@ -160,6 +160,7 @@ def direct_link_generator(link, password="", _depth=0):
             "ds2video.com",
             "do0od.com",
             "d000d.com",
+            "playmogo.com",
         ]
     ):
         return doods(link)
