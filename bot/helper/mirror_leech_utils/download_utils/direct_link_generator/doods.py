@@ -29,7 +29,13 @@ def doods(url):
             raise DirectDownloadLinkException(
                 f"ERROR: {e.__class__.__name__} While fetching download link"
             ) from e
-    if not (link := search(r"window\.open\('(\S+)'", _res.text)):
+    if link := search(r"window\.open\('(\S+)'", _res.text):
+        link = link.group(1)
+    elif anchors := HTML(_res.text).xpath(
+        "//div[contains(@class,'download-generated')]//a/@href"
+    ):
+        link = anchors[0]
+    else:
         raise DirectDownloadLinkException("ERROR: Download link not found try again")
-    return (link.group(1), [f"Referer: {parsed_url.scheme}://{parsed_url.hostname}/"])
+    return (link, [f"Referer: {parsed_url.scheme}://{parsed_url.hostname}/"])
 
